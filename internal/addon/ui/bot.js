@@ -294,9 +294,11 @@
 
   function renderStatus() {
     const st = $("state");
-    st.className = "pill " + (view.loaded ? "good" : "warn");
+    st.className = "pill " + (view.loaded && view.sdk_ready ? "good" : "warn");
     const last = Math.max(view.settings.saved || 0, (view.menu && view.menu.saved) || 0, (view.auto && view.auto.saved) || 0);
-    st.textContent = view.loaded ? (last ? "Сохранено " + ago(last) : "Настройки по умолчанию") : "Панель не ответила";
+    if (!view.loaded) st.textContent = "Панель не ответила";
+    else if (!view.sdk_ready) st.textContent = "Бот ожидает настройки";
+    else st.textContent = last ? "Сохранено " + ago(last) : "Настройки по умолчанию";
     $("f-version").textContent = "Версия бота " + view.version;
     const r = view.refused;
     $("refused").hidden = !r;
@@ -360,6 +362,9 @@
   // The tabs, the menu first. The sandboxed frame has no storage of its own: every visit
   // opens on the menu.
   function showTab(name) {
+    $("open-settings").hidden = name === "settings";
+    if (draft && name === "texts") renderTexts();
+    if (draft && name === "menu") X.renderPanel();
     for (const b of document.querySelectorAll(".tabs [data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
     for (const p of document.querySelectorAll(".tab[data-panel]")) p.hidden = p.dataset.panel !== name;
   }
@@ -387,6 +392,7 @@
   });
   $("clear-icons").addEventListener("click", () => { draft.look.icons = {}; renderIcons(); changed(); });
   $("revert").addEventListener("click", () => { draft = clone(saved); renderAll(); X.revert(); $("savebar").hidden = true; showError(""); });
+  X.bindSettings(() => draft);
   X.setOnChange(changed);
   K.testChat = () => (draft && draft.test_chat) || 0;
   $("save").addEventListener("click", doSave);
@@ -420,5 +426,9 @@
     X.take(view, true);
   });
 
+  for (const [id, focus] of [["open-settings", "sdk-base"], ["open-hook-settings", "hook-secret"]]) {
+    $(id).onclick = () => { showTab("settings"); $(focus).focus(); };
+  }
+  window.addEventListener("connection-saved", () => load(false));
   start(load);
 })();

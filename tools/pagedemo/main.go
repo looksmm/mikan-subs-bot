@@ -116,8 +116,10 @@ func main() {
 	}
 	stats.Sent("m.expire_1d")
 	d := addon.Deps{ID: "subs-bot", State: state, Version: "demo", Set: set, Log: log, Texts: tgbot.TextEntries, AboutText: tgbot.DefaultAboutText,
-		PanelMenu: func(context.Context) []tgbot.MenuButton {
-			return []tgbot.MenuButton{{ID: "c7", Action: "url", Label: "Новости", URL: "https://example.com/news", On: true}, {ID: "c8", Action: "page", Label: "Правила", Text: "Правила сервиса", On: true}}
+		PanelMenu: func(context.Context) tgbot.PanelLayout {
+			cfg := tgbot.Default("ru")
+			cfg.Buttons = append(cfg.Buttons, []tgbot.MenuButton{{ID: "c7", Action: "url", Label: "Новости", URL: "https://example.com/news", On: true}, {ID: "c8", Action: "page", Label: "Правила", Text: "Правила сервиса", On: true}}...)
+			return tgbot.DescribePanelMenu(cfg, "https://t.me/support")
 		},
 		MenuButtons: func(context.Context) []plus.Button {
 			return []plus.Button{{Key: "btn:c7", Name: "📰 Новости", Hint: "ваша кнопка-ссылка"}, {Key: "page:c8", Name: "📄 Правила", Hint: "ваша кнопка-страница"}}

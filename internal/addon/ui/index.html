@@ -22,6 +22,10 @@
 
   <div id="error" class="banner bad" hidden></div>
   <div id="holder" class="banner warn" hidden>Бот сейчас у другого аддона, поэтому этот ничего не отправляет: ни меню, ни автосообщения, ни рассылки. В «Аддоны» нажмите у «Бот подписчиков» <b>«Отдать бота»</b>. Начатая рассылка подождёт и продолжится сама.</div>
+  <div id="setup-warning" class="banner warn setup-warning" role="status" hidden>
+    <div><b>Бот ждёт подключения к панели</b><p>Чтобы бот отвечал в Telegram, укажите адрес API и ключ SDK в настройках аддона.</p></div>
+    <button type="button" class="small-btn" id="open-settings">Настроить подключение</button>
+  </div>
   <div id="perms" class="banner warn" hidden></div>
   <div id="refused" class="banner warn" hidden></div>
 
@@ -32,10 +36,17 @@
     <button type="button" role="tab" data-tab="texts" aria-selected="false">Тексты и экраны</button>
     <button type="button" role="tab" data-tab="look" aria-selected="false">Иконки и цвета</button>
     <button type="button" role="tab" data-tab="about" aria-selected="false">О сервисе</button>
+    <button type="button" role="tab" data-tab="settings" aria-selected="false">Настройки</button>
     <button type="button" role="tab" data-tab="hooks" aria-selected="false">Вебхуки</button>
   </nav>
 
   <div class="tab" data-panel="menu">
+    <section>
+      <h2>Стандартное меню</h2>
+      <p class="hint">Выберите кнопку в предпросмотре или откройте её карточку, чтобы изменить настройки.</p>
+      <div id="panel-home"></div>
+      <div class="cards gap-top" id="panel-menu"></div>
+    </section>
     <section>
       <div class="row between wrap">
         <h2>Своё меню</h2>
@@ -59,11 +70,6 @@
         <button type="button" id="screen-add" disabled>+ Раздел</button>
         <button type="button" id="menu-starter" disabled hidden>Начать с готового меню</button>
       </div>
-    </section>
-    <section>
-      <h2>Кнопки и страницы панели</h2>
-      <p class="hint">Эти объекты созданы в Telegram → Меню и тексты. Изменения здесь действуют в этом боте. Сброс возвращает значения панели.</p>
-      <div class="cards" id="panel-menu"></div>
     </section>
   </div>
 
@@ -193,17 +199,28 @@
     </section>
   </div>
 
-  <div class="tab" data-panel="hooks" hidden>
+  <div class="tab" data-panel="settings" hidden>
     <section>
-      <h2>Подключение панели</h2>
-      <p class="hint" id="connection-state"></p>
-      <div class="field"><label for="sdk-base">Адрес API из настроек панели</label><input id="sdk-base" type="password" autocomplete="off" placeholder="https://panel.example/…/api/v1"></div>
-      <div class="field"><label for="sdk-key">Ключ SDK</label><input id="sdk-key" type="password" autocomplete="off" placeholder="mk_…"><small>Для кнопок копирования и QR нужен ключ с полным доступом. Панель скрывает ссылки подписок от ключей только для чтения.</small></div>
-      <div class="field"><label for="hook-secret">Секрет входящего вебхука</label><input id="hook-secret" type="password" autocomplete="off" placeholder="whsec_…"></div>
-      <button type="button" id="connect-save">Сохранить подключение</button>
-      <small id="connect-result" role="status"></small>
-      <p class="hint">В панели откройте Настройки → Безопасность → Вебхуки. Адрес для панели на этом сервере — <code id="hook-url">/webhooks/mikan</code>. Для адреса на этом сервере включите локальные назначения. Выберите события, сохраните выданный секрет здесь и отправьте тест из панели.</p>
+      <div class="row between wrap"><h2>Подключение к панели</h2><span id="sdk-state" class="pill"></span></div>
+      <p class="hint">API нужен для запуска бота. Адрес и ключ доступны в панели mikan в разделе «Настройки → Безопасность → API».</p>
+      <form class="settings" id="sdk-form">
+        <div class="field"><label for="sdk-base">Адрес API панели</label><input id="sdk-base" type="url" required autocomplete="off" spellcheck="false" placeholder="https://panel.example/…/api/v1"></div>
+        <div class="field"><label for="sdk-key">Ключ SDK</label><input id="sdk-key" type="password" required autocomplete="new-password" spellcheck="false" placeholder="mk_…"><small>Полный доступ нужен для ссылок подписок, копирования и QR-кодов.</small></div>
+        <div class="row wrap"><button type="button" class="primary" id="connect-save">Сохранить подключение</button><span class="muted small" id="connect-result" role="status"></span></div>
+      </form>
     </section>
+    <section>
+      <div class="row between wrap"><h2>Приём вебхуков</h2><span id="secret-state" class="pill"></span></div>
+      <p class="hint">Чтобы получать уведомления, добавьте адрес в «Настройки → Безопасность → Вебхуки» панели mikan. Разрешите локальные назначения и выберите события.</p>
+      <form class="settings" id="hook-form">
+        <div class="field"><label for="hook-url">Адрес получателя</label><input id="hook-url" type="text" readonly spellcheck="false"></div>
+        <div class="field"><label for="hook-secret">Секрет входящего вебхука</label><input id="hook-secret" type="password" required autocomplete="new-password" spellcheck="false" placeholder="whsec_…"><small>Сохраните выданный панелью секрет и нажмите в панели «Отправить тест».</small></div>
+        <div class="row wrap"><button type="button" class="primary">Сохранить секрет</button><span class="muted small" id="secret-result" role="status"></span></div>
+      </form>
+    </section>
+  </div>
+  <div class="tab" data-panel="hooks" hidden>
+    <div id="hooks-warning" class="check warn" hidden>Чтобы получать события, сохраните секрет вебхука в <button type="button" class="inline-link" id="open-hook-settings">настройках подключения</button>.</div>
     <section>
       <h2>Реакции на события</h2>
       <p class="hint">Для каждого события можно отправить дополнительное сообщение подписчику или в указанный чат. Для штатных уведомлений об оплате и сроках тоже включите соответствующие события в панели.</p>

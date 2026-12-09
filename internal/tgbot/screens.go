@@ -42,6 +42,9 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		}
 	}
 	list, u, ok := b.subs(ctx, chat)
+	editPage := func(action string, page menuPage) menuPage {
+		return b.panelPage(ctx, cfg, chat, action, arg, subsOf{list: list, u: u, ok: ok}, page)
+	}
 	// plus: the admin's own menu, where it has a screen for the press.
 	if page, shown := b.treeFor(ctx, cfg, w, chat, cmd, arg, notice, subsOf{list: list, u: u, ok: ok}); shown {
 		return page
@@ -70,7 +73,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	if !ok {
 		// plus: the admin's pages open for those without a subscription too.
 		if text, kb, shown := b.welcomePage(ctx, cfg, w, cmd, arg, notice); shown {
-			return textPage(text, kb)
+			return editPage("page", textPage(text, kb))
 		}
 		if page, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
 			return page // plus: the admin's first screen
@@ -118,7 +121,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			rows = append(rows, []tgate.Button{*newLink})
 		}
 		rows = append(rows, []tgate.Button{{Text: w.removeSub, CallbackData: "rm"}})
-		return textPage(withNotice(strings.Join(lines, "\n")), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		return editPage("sub", textPage(withNotice(strings.Join(lines, "\n")), &tgate.Keyboard{InlineKeyboard: append(rows, back)}))
 	case "rm":
 		// The id goes with the button: a tap after switching subscriptions removes the
 		// one that was asked about, not the one shown now.
@@ -135,7 +138,11 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		return textPage(b.trafficShop(ctx, w, chat, u, cmd, arg, notice))
 	case "d", "dc":
 		id, _ := strconv.ParseInt(arg, 10, 64)
-		return textPage(b.devices(ctx, w, u, cmd, id, notice, now))
+		page := textPage(b.devices(ctx, w, u, cmd, id, notice, now))
+		if cmd == "d" {
+			return editPage("devices", page)
+		}
+		return page
 	case "qr":
 		if canQR(vars["link"]) {
 			return menuPage{qr: vars["link"], kb: &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "c"}}}}}
@@ -147,10 +154,7 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			text = t
 		}
 		rows := [][]tgate.Button{}
-		copyLabel, qrLabel := "Скопировать ссылку", "QR-код"
-		if cfg.Lang == "en" {
-			copyLabel, qrLabel = "Copy link", "QR code"
-		}
+		copyLabel, qrLabel := copyQRLabels(cfg.Lang)
 		if canCopy(vars["link"]) {
 			rows = append(rows, []tgate.Button{{Text: copyLabel, CopyText: &tgate.CopyText{Text: vars["link"]}}})
 		}
@@ -160,25 +164,25 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		if btn, ok := b.pageButton(ctx, cfg, w, w.openPage); ok {
 			rows = append(rows, []tgate.Button{btn})
 		}
-		return textPage(withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		return editPage("connect", textPage(withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)}))
 	case "r":
 		if offers, _ := b.offers(ctx); len(offers) > 0 {
 			text, kb := b.shopList(ctx, w, fmt.Sprintf(w.renewTitle, u.Name), "t", notice, nil)
-			if sup := b.supportURL(ctx); sup != "" {
+			if sup := b.menuSupport(ctx, cfg); sup != "" {
 				kb.InlineKeyboard = append(kb.InlineKeyboard, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 			}
 			kb.InlineKeyboard = append(kb.InlineKeyboard, back)
-			return textPage(text, kb)
+			return editPage("renew", textPage(text, kb))
 		}
 		rows := [][]tgate.Button{}
-		if sup := b.supportURL(ctx); sup != "" {
+		if sup := b.menuSupport(ctx, cfg); sup != "" {
 			rows = append(rows, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 		}
-		return textPage(withNotice(render(pick(cfg.Texts.Renew, w.renew), vars)), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
+		return editPage("renew", textPage(withNotice(render(pick(cfg.Texts.Renew, w.renew), vars)), &tgate.Keyboard{InlineKeyboard: append(rows, back)}))
 	case "p":
 		for _, btn := range cfg.Buttons {
 			if btn.Action == "page" && btn.ID == arg {
-				return textPage(withNotice(render(btn.Text, vars)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}})
+				return editPage("page", textPage(withNotice(render(btn.Text, vars)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}))
 			}
 		}
 	case "w":
@@ -217,7 +221,7 @@ func (b *Bot) welcome(ctx context.Context, cfg Config, w *words, chat int64, not
 	if b.canBuyNew(ctx) {
 		rows = append(rows, []tgate.Button{{Text: w.buy, CallbackData: "b"}})
 	}
-	if sup := b.supportURL(ctx); sup != "" {
+	if sup := b.menuSupport(ctx, cfg); sup != "" {
 		rows = append(rows, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 	}
 	// plus: the admin's links and pages (the agreement, the privacy policy) for newcomers too.
@@ -247,7 +251,7 @@ func (b *Bot) menu(ctx context.Context, cfg Config, w *words, chat int64, subs i
 		case "renew":
 			btn = tgate.Button{Text: mb.Label, CallbackData: "r"}
 		case "support":
-			sup := b.supportURL(ctx)
+			sup := b.menuSupport(ctx, cfg)
 			if sup == "" {
 				continue
 			}

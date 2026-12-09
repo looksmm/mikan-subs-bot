@@ -69,7 +69,7 @@ func (b *Bot) menuConfig(cfg Config) Config {
 func (b *Bot) welcomeRows(ctx context.Context, cfg Config, rows [][]tgate.Button) [][]tgate.Button {
 	extra := b.welcomeButtons(cfg)
 	a, on := b.about()
-	sup := b.supportURL(ctx)
+	sup := b.menuSupport(ctx, cfg)
 	if !on || !a.WithSupport || sup == "" {
 		return append(rows, extra...)
 	}

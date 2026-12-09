@@ -252,54 +252,407 @@ window.X = (() => {
     return s ? s.name || s.id : id;
   }
 
+  const screenTemplates = {
+    connect: "connect.screen",
+    sub: "sub.screen",
+    devices: "devices.screen",
+    renew: "shop.list",
+  };
+  let draftSettings;
+  const panelField = (label, input) =>
+    el("label", { class: "field" }, el("span", { class: "muted small", text: label }), input);
+
+  function switchField(label, checked, onChange) {
+    const input = el("input", { type: "checkbox" });
+    input.checked = !!checked;
+    input.onchange = () => onChange(input.checked);
+    return el("label", { class: "switch" }, input, el("span", { text: label }));
+  }
+
+  function panelPatch(id, key, value) {
+    const patch = { ...menu.panel?.[id] };
+    if (value === undefined) delete patch[key];
+    else patch[key] = value;
+    menu.panel ||= {};
+    if (Object.keys(patch).length) menu.panel[id] = patch;
+    else delete menu.panel[id];
+    if (!Object.keys(menu.panel).length) delete menu.panel;
+  }
+
+  function previewColumn(content) {
+    return el(
+      "div",
+      { class: "msg-pv panel-preview" },
+      el("small", { class: "muted", text: "Предпросмотр · пример" }),
+      content,
+    );
+  }
+
   function renderPanelMenu() {
-    const box = $("panel-menu");
+    const box = $("panel-menu"),
+      home = $("panel-home");
     box.replaceChildren();
-    for (const original of view.panel_menu || []) {
-      const edit = menu.panel?.[original.id] || {};
-      const current = { ...original, ...edit };
-      const card = el("details", { class: "card" });
-      card.open = openPanels.has(original.id);
-      card.ontoggle = () => (card.open ? openPanels.add(original.id) : openPanels.delete(original.id));
-      const title = el("h3", { text: current.label });
-      const field = (key, caption) => {
-        const input =
-          key === "text" ? el("textarea", { rows: 4 }) : el("input", { type: key === "on" ? "checkbox" : "text" });
-        if (key === "on") input.checked = current.on;
-        else input.value = current[key] || "";
-        input.addEventListener("input", () => {
-          const value = key === "on" ? input.checked : input.value;
-          menu.panel ||= {};
-          const patch = (menu.panel[original.id] ||= {});
-          if (value === original[key]) delete patch[key];
-          else patch[key] = value;
-          if (!Object.keys(patch).length) delete menu.panel[original.id];
-          if (!Object.keys(menu.panel).length) delete menu.panel;
-          if (key === "label") title.textContent = value;
-          changed();
-        });
-        return el("label", { class: "field" }, caption, input);
+    home.replaceChildren();
+    const layout = view.panel_layout;
+    if (!view.panel_menu || !layout) {
+      home.append(
+        el("p", {
+          class: "empty",
+          text: view.sdk_ready
+            ? "Панель не вернула меню. Проверьте подключение в настройках."
+            : "Меню панели появится после подключения API.",
+        }),
+      );
+      return;
+    }
+    if (layout.offline) {
+      home.append(
+        el("p", {
+          class: "hint",
+          text: "Сейчас показано исходное меню mikan. Подключите API, чтобы увидеть страницы и кнопки вашей панели.",
+        }),
+      );
+    }
+    const homePreview = el("div", { class: "pv" });
+    const originals = view.panel_menu;
+    const rank = new Map((menu.panel_order || []).map((id, i) => [id, i]));
+    const buttons = [...originals].sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
+    const examplePlan = view.tariffs?.[0] || "Стандарт";
+    const example = {
+      brand: "Мой сервис",
+      name: "Моя подписка",
+      state: "Действует",
+      term: "ещё 14 дней",
+      days: "14",
+      until: "15 июня",
+      traffic: "12 ГБ из 100 ГБ",
+      used: "12 ГБ",
+      limit: "100 ГБ",
+      left: "88 ГБ",
+      devices: "1 из 3",
+      pools: "",
+      reset: "1 июля",
+      link: "https://sub.example/demo",
+      tg_id: "123456789",
+      first_name: "Алексей",
+      list: "1. Смартфон · Android",
+      note: "Вы можете отвязать устройство.",
+      wait: "",
+      tariffs: examplePlan + " · 30 дней",
+      устройство: "Смартфон",
+      тариф: examplePlan,
+      цена: "199 ₽",
+    };
+    const sample = (value, title) =>
+      (value || "")
+        .split("\n")
+        .filter((line) => !/\{(?:pools|wait)\}/.test(line))
+        .join("\n")
+        .replace(/\{([^{}]+)\}/g, (match, key) => (key === "title" ? title : (example[key] ?? match)));
+    const cards = new Map();
+    const open = (id) => {
+      const card = cards.get(id);
+      if (!card) return;
+      card.open = true;
+      card.querySelector("summary").focus();
+      card.scrollIntoView({ block: "start" });
+    };
+    const homeText = el("textarea", { rows: 5, "aria-label": "Текст главного меню" });
+    homeText.value = menu.home_text || layout.home;
+    const redrawHome = () => {
+      const rows = [];
+      const about = draftSettings().about;
+      const moved = new Set(about?.on ? (about.items || []).map((x) => x.id) : []);
+      let placed = false;
+      const placeAbout = () => {
+        rows.push([{ id: "@about", label: about.label || "ℹ️ О сервисе" }]);
+        placed = true;
       };
-      card.append(el("summary", {}, title), field("label", "Надпись"), field("on", "Включена"));
-      if (original.action === "url") card.append(field("url", "Адрес ссылки"));
-      if (original.action === "page") card.append(field("text", "Текст страницы"));
-      card.append(
+      for (const original of buttons) {
+        const b = { ...original, ...menu.panel?.[original.id] };
+        if (moved.has(b.id)) {
+          if (!placed && !about.with_support) placeAbout();
+          continue;
+        }
+        if (!b.on || (b.action === "support" && !(b.url || layout.support)) || (b.action === "app" && !layout.app))
+          continue;
+        let sameRow = b.row;
+        if (about?.on && about.with_support && !placed && b.action === "support") {
+          placeAbout();
+          sameRow = true;
+        }
+        if (!sameRow || !rows.length || rows.at(-1).length >= 3) rows.push([]);
+        rows.at(-1).push(b);
+      }
+      if (about?.on && !placed) placeAbout();
+      if (layout.promo) rows.push([{ label: layout.promo_label }]);
+      const fragment = preview(sample(menu.home_text || layout.home, ""), rows);
+      const targets = fragment.querySelectorAll(".tg-btn");
+      rows.flat().forEach((item, index) => {
+        if (!item.id) return;
+        const btn = el("button", {
+          type: "button",
+          class: "tg-btn",
+          text: item.label,
+          onclick: () => {
+            if (item.id === "@about") document.querySelector('[data-tab="about"]').click();
+            else open(item.id);
+          },
+        });
+        targets[index].replaceWith(btn);
+      });
+      homePreview.replaceChildren(fragment);
+    };
+    homeText.oninput = () => {
+      if (!homeText.value.trim() || homeText.value === layout.home) delete menu.home_text;
+      else menu.home_text = homeText.value;
+      redrawHome();
+      changed();
+    };
+    home.append(
+      el(
+        "div",
+        { class: "msg-edit" },
+        el(
+          "div",
+          { class: "msg-fields" },
+          panelField("Текст главного меню", homeText),
+          el("button", {
+            type: "button",
+            class: "small-btn align-start",
+            text: "Вернуть текст панели",
+            onclick: () => {
+              homeText.value = layout.home;
+              homeText.oninput();
+            },
+          }),
+          el("small", {
+            class: "muted",
+            text: "Кнопки выбора подписки и бесплатного тарифа появляются по условиям аккаунта.",
+          }),
+        ),
+        previewColumn(homePreview),
+      ),
+    );
+    for (const [position, original] of buttons.entries()) {
+      const id = original.id,
+        action = original.action;
+      const patch = () => menu.panel?.[id] || {};
+      const current = () => ({ ...original, ...patch() });
+      const card = el("details", { class: "card" });
+      cards.set(id, card);
+      card.open = openPanels.has(id);
+      card.ontoggle = () => (card.open ? openPanels.add(id) : openPanels.delete(id));
+      const title = el("h3", { text: current().label });
+      card.append(el("summary", {}, title));
+      const fields = el("div", { class: "msg-fields" });
+      const pv = el("div", { class: "pv" });
+      const native = layout.native?.[action] || [];
+      const template = (view.texts || []).find((t) => t.key === screenTemplates[action]);
+      const isLink = ["url", "app", "support"].includes(action);
+      const url = () => current().url || (action === "support" ? layout.support : "");
+      const screenText = () =>
+        template ? draftSettings().texts?.[template.key] || template.base : current().text || "";
+      const rows = clone(patch().rows || []);
+      let noOffers = false;
+      const redraw = () => {
+        title.textContent = current().label;
+        if (isLink) {
+          pv.replaceChildren(
+            preview(action === "app" ? "Открывается Mini App панели" : url() || "Адрес не задан", [
+              [{ label: current().label }],
+            ]),
+          );
+        } else {
+          const nativeRows = [],
+            back = [];
+          for (const control of native) {
+            const edit = patch().native?.[control.key] || {};
+            if (
+              edit.hidden ||
+              (noOffers && control.key === "tariff") ||
+              (control.key === "app" && !layout.app) ||
+              (control.key === "support" &&
+                !layout.support &&
+                !buttons.some((b) => b.action === "support" && menu.panel?.[b.id]?.url))
+            )
+              continue;
+            const label = sample(edit.label ? edit.label.replaceAll("{label}", control.label) : control.label, "");
+            (control.key === "back" ? back : nativeRows).push([{ label, style: edit.style, icon: edit.icon }]);
+          }
+          const text = noOffers ? current().text || layout.renew : screenText();
+          pv.replaceChildren(
+            preview(sample(text, action === "renew" ? "Продление подписки «Моя подписка»" : current().label), [
+              ...nativeRows,
+              ...rows,
+              ...back,
+            ]),
+          );
+        }
+      };
+      const save = (key, value, baseline = original[key]) => {
+        panelPatch(id, key, value === baseline ? undefined : value);
+        redraw();
+        redrawHome();
+        changed();
+      };
+      const labelInput = el("input", { type: "text", maxlength: 40, value: current().label });
+      labelInput.oninput = () => save("label", labelInput.value);
+      fields.append(
+        panelField("Надпись в главном меню", labelInput),
+        el(
+          "div",
+          { class: "row wrap" },
+          switchField("Показывать кнопку", current().on, (v) => save("on", v)),
+          switchField("В ряду с предыдущей", current().row, (v) => save("row", v, !!original.row)),
+        ),
+      );
+      const move = (delta) => {
+        const ids = buttons.map((b) => b.id);
+        ids.splice(position + delta, 0, ids.splice(position, 1)[0]);
+        if (ids.every((key, index) => originals[index].id === key)) delete menu.panel_order;
+        else menu.panel_order = ids;
+        openPanels.add(id);
+        renderPanelMenu();
+        changed();
+      };
+      fields.append(
+        el(
+          "div",
+          { class: "row wrap" },
+          el("small", { class: "muted", text: "Порядок в меню" }),
+          el("button", {
+            type: "button",
+            class: "small-btn",
+            text: "Выше",
+            disabled: position === 0,
+            onclick: () => move(-1),
+          }),
+          el("button", {
+            type: "button",
+            class: "small-btn",
+            text: "Ниже",
+            disabled: position === buttons.length - 1,
+            onclick: () => move(1),
+          }),
+        ),
+      );
+      if (isLink) {
+        if (action !== "app") {
+          const base = original.url || (action === "support" ? layout.support : "");
+          const input = el("input", { type: "text", spellcheck: "false", value: url() });
+          input.oninput = () => save("url", input.value.trim() || base, base);
+          fields.append(panelField("Адрес ссылки", input));
+        }
+      } else {
+        const text = el("textarea", { rows: 6, "aria-label": "Текст экрана" });
+        text.value = screenText();
+        if (action === "renew") {
+          const variant = el(
+            "select",
+            {},
+            el("option", { value: "sale", text: "Тарифы доступны" }),
+            el("option", { value: "empty", text: "Нет тарифов для продажи" }),
+          );
+          variant.onchange = () => {
+            noOffers = variant.value === "empty";
+            text.value = noOffers ? current().text || layout.renew : screenText();
+            redraw();
+          };
+          fields.append(panelField("Вариант экрана", variant));
+        }
+        text.oninput = () => {
+          if (template && !noOffers) {
+            draftSettings().texts ||= {};
+            if (!text.value.trim() || text.value === template.base) delete draftSettings().texts[template.key];
+            else draftSettings().texts[template.key] = text.value;
+            redraw();
+            changed();
+          } else {
+            const base = noOffers ? layout.renew : original.text || "";
+            save("text", noOffers && !text.value.trim() ? base : text.value, base);
+          }
+        };
+        fields.append(panelField("Текст экрана", text));
+        if (native.length) {
+          fields.append(el("h3", { text: "Кнопки экрана" }));
+          const controls = el("div", { class: "panel-fields" });
+          for (const control of native) {
+            const key = control.key,
+              edit = patch().native?.[key] || {};
+            const update = (property, value) => {
+              const all = { ...patch().native },
+                item = { ...all[key] };
+              if (value) item[property] = value;
+              else delete item[property];
+              if (Object.keys(item).length) all[key] = item;
+              else delete all[key];
+              save("native", Object.keys(all).length ? all : undefined);
+            };
+            const input = el("input", {
+              type: "text",
+              maxlength: 40,
+              value: edit.label || "",
+              placeholder: control.label,
+            });
+            input.oninput = () => update("label", input.value === control.label ? "" : input.value);
+            const style = el("select", { "aria-label": "Цвет кнопки" });
+            for (const [value, name] of Object.entries(styleNames))
+              style.append(el("option", { value, text: name }));
+            style.value = edit.style || "";
+            style.onchange = () => update("style", style.value);
+            const icon = el("input", {
+              type: "text",
+              inputmode: "numeric",
+              placeholder: "ID эмодзи",
+              value: edit.icon || "",
+              "aria-label": "ID эмодзи кнопки",
+            });
+            icon.oninput = () => update("icon", icon.value.trim());
+            controls.append(
+              el(
+                "div",
+                { class: "native-button" },
+                switchField(control.label, !edit.hidden, (v) => update("hidden", !v)),
+                panelField("Надпись кнопки", input),
+                el("div", { class: "btn-look" }, style, icon),
+              ),
+            );
+          }
+          fields.append(
+            controls,
+            el("small", {
+              class: "muted",
+              text: "Доступность действий зависит от подписки. Для динамической надписи используйте {label}.",
+            }),
+          );
+        }
+        fields.append(
+          el("h3", { text: "Дополнительные кнопки" }),
+          rowsEditor(rows, () => save("rows", rows.length ? rows : undefined)),
+        );
+      }
+      fields.append(
         el("button", {
           type: "button",
-          text: "Сбросить к значениям панели",
+          class: "small-btn align-start",
+          text: "Сбросить изменения экрана",
           onclick: () => {
             if (menu.panel) {
-              delete menu.panel[original.id];
+              delete menu.panel[id];
               if (!Object.keys(menu.panel).length) delete menu.panel;
             }
+            if (template && draftSettings().texts) delete draftSettings().texts[template.key];
             renderPanelMenu();
             changed();
           },
         }),
       );
+      card.append(el("div", { class: "msg-edit" }, fields, previewColumn(pv)));
       box.append(card);
+      redraw();
     }
-    if (!box.childElementCount) box.append(el("p", { class: "empty", text: "Нет доступных кнопок панели." }));
+    redrawHome();
   }
 
   function renderMenu() {
@@ -351,10 +704,20 @@ window.X = (() => {
     redraw();
     const del = el("button", { type: "button", class: "small-btn danger", text: "Удалить раздел" });
     del.addEventListener("click", () => {
-      const used = menu.screens.some((o) => o.rows.some((r) => r.some((b) => b.do === "screen" && b.to === s.id)));
+      const linksHere = (button) => button.do === "screen" && button.to === s.id;
+      const panelEdits = Object.entries(menu.panel || {});
+      const used = [...menu.screens, ...panelEdits.map(([, edit]) => edit)].some(
+        (screen) => screen.rows?.some((row) => row.some(linksHere)),
+      );
+      const removeLinks = (rows) => rows.map((row) => row.filter((b) => !linksHere(b))).filter((row) => row.length);
       ask(del, "Удалить раздел?" + (used ? " На него ведут кнопки — они пропадут." : ""), () => {
         menu.screens = menu.screens.filter((x) => x !== s);
-        for(const sc of menu.screens) sc.rows=sc.rows.map(row=>row.filter(b=>b.do!=="screen" || b.to!==s.id)).filter(row=>row.length);
+        for (const screen of menu.screens) screen.rows = removeLinks(screen.rows || []);
+        for (const [id, edit] of panelEdits) {
+          if (!edit.rows) continue;
+          const rows = removeLinks(edit.rows);
+          panelPatch(id, "rows", rows.length ? rows : undefined);
+        }
         if(menu.expired===s.id) delete menu.expired;
         if (menu.main === s.id) menu.main = "";
         if (menu.welcome === s.id) menu.welcome = "";
@@ -659,7 +1022,7 @@ window.X = (() => {
       replF.hidden = !t.notice;
       const missing = !view.subscribers_ready;
       needs.hidden = !(missing && (r.trigger === "no_sub" || r.trigger === "before_end" || r.trigger === "after_end" || (r.delay > 0 && (r.trigger === "expired" || r.trigger === "expiring"))));
-      needs.textContent = "Бот ещё загружает подписчиков. Если это сообщение остаётся, проверьте подключение SDK во вкладке «Вебхуки».";
+      needs.textContent = "Бот ещё загружает подписчиков. Если это сообщение остаётся, проверьте подключение SDK во вкладке «Настройки».";
       sum();
       changed();
     };
@@ -803,9 +1166,10 @@ window.X = (() => {
 
   function take(v, first) {
     view = v;
-    $("hook-url").textContent=v.webhook_url || "/webhooks/mikan";
-    $("connection-state").textContent="Ключ SDK "+(v.sdk_ready?"сохранён":"не настроен")+". Секрет вебхука "+(v.hook_ready?"сохранён":"не настроен")+".";
-    if (first || !dirty()) {
+    $("hook-url").value = v.webhook_url || "";
+    connectionState(v);
+    const editingPanel = document.activeElement?.closest("#panel-home, #panel-menu");
+    if (first || (!dirty() && !editingPanel)) {
       menuSaved = clone(v.menu || { on: false, main: "", welcome: "", screens: [] });
       menu = clone(menuSaved);
       autoSaved = clone(v.auto || { rules: [] });
@@ -870,21 +1234,53 @@ window.X = (() => {
     openScreens = new Set(["main"]);
     renderMenu(); changed();
   });
-  $("connect-save").addEventListener("click", async () => {
-    const btn = $("connect-save");
-    btn.disabled = true;
-    const r = await rpc(
-      "PUT",
-      "/integration",
-      { base: $("sdk-base").value.trim(), key: $("sdk-key").value.trim(), secret: $("hook-secret").value.trim() },
-      45000,
-    );
-    btn.disabled = false;
-    $("connect-result").textContent = r.status === 200 ? "Подключение сохранено" : failText(r);
-    if (r.status === 200) {
-      for (const id of ["sdk-base", "sdk-key", "hook-secret"]) $(id).value = "";
+  function connectionState(v) {
+    $("setup-warning").hidden = !!v.sdk_ready;
+    $("hooks-warning").hidden = !!v.hook_ready;
+    for (const [id, ready, yes, no] of [
+      ["sdk-state", v.sdk_ready, "Ключ сохранён", "Требуется ключ"],
+      ["secret-state", v.hook_ready, "Секрет сохранён", "Ожидает настройки"],
+    ]) {
+      $(id).textContent = ready ? yes : no;
+      $(id).className = "pill " + (ready ? "good" : "warn");
     }
-  });
+  }
+
+  for (const [formID, resultID, fields] of [
+    ["sdk-form", "connect-result", { base: "sdk-base", key: "sdk-key" }],
+    ["hook-form", "secret-result", { secret: "hook-secret" }],
+  ]) {
+    const form = $(formID);
+    const button = form.querySelector("button");
+    const submit = async () => {
+      if (button.disabled || !form.reportValidity()) return;
+      button.disabled = true;
+      const result = $(resultID);
+      result.textContent = "Проверка…";
+      const body = Object.fromEntries(Object.entries(fields).map(([field, id]) => [field, $(id).value.trim()]));
+      const r = await rpc("PUT", "/integration", body);
+      button.disabled = false;
+      result.textContent = r.status === 200 ? "Сохранено" : failText(r);
+      result.classList.toggle("bad-text", r.status !== 200);
+      if (r.status === 200) {
+        form.reset();
+        Object.assign(view, r.body);
+        connectionState(view);
+        window.dispatchEvent(new Event("connection-saved"));
+      }
+    };
+    button.onclick = submit;
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      submit();
+    };
+    form.onkeydown = (event) => {
+      if (event.key === "Enter" && event.target.tagName === "INPUT") {
+        event.preventDefault();
+        submit();
+      }
+    };
+  }
 
   $("rule-add").addEventListener("click", () => {
     const r = { id: newID(), name: "Новое автосообщение", on: false, trigger: "start", delay: 60, message: { text: "", rows: [] } };
@@ -920,5 +1316,5 @@ window.X = (() => {
     if (!document.hidden && bc && bc.job && bc.job.state === "running") loadBroadcast();
   }, 3000);
 
-  return { take, dirty, save, revert, setOnChange: (f) => { onChange = f; }, showError };
+  return { take, dirty, save, revert, renderPanel: () => { if (menu) renderPanelMenu(); }, bindSettings: (get) => { draftSettings = get; }, setOnChange: (f) => { onChange = f; }, showError };
 })();

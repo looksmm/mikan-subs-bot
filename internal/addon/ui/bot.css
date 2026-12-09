@@ -138,3 +138,18 @@ input[type="datetime-local"] { font: inherit; color: var(--text); background: va
 #export-text, #import-text { margin-top: 8px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .std-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--muted); border: 1px dashed var(--hairline); border-radius: 10px; padding: 8px 10px; }
 .tariffs { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+
+.setup-warning { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.setup-warning p { margin-top: 3px; }
+.inline-link { padding: 0; border: 0; border-radius: 0; text-decoration: underline; color: inherit; }
+#hook-url { font-family: ui-monospace, monospace; font-size: 13px; }
+.panel-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 10px; }
+.native-button { display: grid; gap: 7px; padding: 8px; border: 1px solid var(--hairline); border-radius: 10px; }
+.native-button .switch span { overflow-wrap: anywhere; }
+#panel-home .tg { max-width: 100%; }
+#panel-home .tg-btn { cursor: pointer; border: 0; }
+#panel-home .tg-btn:hover { background: var(--fill); color: var(--on-fill); }
+.panel-preview { min-width: 0; }
+.panel-preview .tg { width: 100%; }
+
+.align-start { align-self: flex-start; }

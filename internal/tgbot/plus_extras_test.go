@@ -332,6 +332,57 @@ func codes(kb *tgate.Keyboard) []string {
 	return out
 }
 
+func TestPanelEditorPreservesPerChatActions(t *testing.T) {
+	e := newExtras(t)
+	ctx := context.Background()
+	edits := plus.Menu{HomeText: "Своя шапка", PanelOrder: []string{"devices"}, Panel: map[string]plus.PanelEdit{
+		"devices": {
+			Native: map[string]plus.NativeButtonEdit{"device": {Label: "Убрать {label}", Style: "danger"}},
+			Rows:   [][]plus.Action{{{Label: "Правила", Do: "screen", To: "info"}}},
+		},
+		"connect": {Native: map[string]plus.NativeButtonEdit{"copy": {Label: "Копировать"}, "qr": {Hidden: true}}},
+	}}
+	if err := edits.Valid(); err == nil {
+		t.Fatal("missing destination for a panel button accepted")
+	}
+	edits.Screens = []plus.Screen{{ID: "info", Text: "Правила"}}
+	if err := edits.Valid(); err != nil {
+		t.Fatal(err)
+	}
+	e.ex.Menu.Use(edits)
+	cfg := e.b.config(ctx)
+	if cfg.Buttons[0].ID != "devices" || cfg.Texts.Main != edits.HomeText {
+		t.Fatalf("panel overrides missing: %+v", cfg)
+	}
+	back := tgate.Button{Text: "Назад", CallbackData: "m"}
+	draw := func(action string, buttons ...tgate.Button) [][]tgate.Button {
+		var kb tgate.Keyboard
+		for _, b := range buttons {
+			kb.InlineKeyboard = append(kb.InlineKeyboard, []tgate.Button{b})
+		}
+		page := e.b.panelPage(ctx, cfg, 7, action, "", subsOf{}, textPage("Экран", &kb))
+		return page.kb.InlineKeyboard
+	}
+	rows := draw("devices", tgate.Button{Text: "Телефон", CallbackData: "dc:42"}, back)
+	if len(rows) != 3 || rows[0][0].Text != "Убрать Телефон" || rows[0][0].Style != "danger" || rows[0][0].CallbackData != "dc:42" || rows[1][0].Text != "Правила" || rows[2][0] != back {
+		t.Fatalf("device actions: %+v", rows)
+	}
+	if rows := draw("devices", back); len(rows) != 2 || rows[0][0].Text != "Правила" || rows[1][0] != back {
+		t.Fatalf("unexpected device action during cooldown: %+v", rows)
+	}
+	copyButton := tgate.Button{Text: "Copy", CopyText: &tgate.CopyText{Text: "https://sub.example/token"}}
+	qr := tgate.Button{Text: "QR", CallbackData: "qr"}
+	rows = draw("connect", copyButton, qr, back)
+	if len(rows) != 2 || rows[0][0].CopyText != copyButton.CopyText || rows[0][0].Text != "Копировать" || rows[1][0] != back {
+		t.Fatalf("subscription link changed or hidden QR is visible: %+v", rows)
+	}
+	e.ex.Menu.Use(plus.DefaultMenu())
+	cfg = e.b.config(ctx)
+	if rows := draw("connect", copyButton, qr, back); len(rows) != 3 || rows[0][0] != copyButton || rows[1][0] != qr || cfg.Texts.Main == edits.HomeText {
+		t.Fatal("reset did not restore the original menu")
+	}
+}
+
 func TestExpiredMenuUsesSelectedSubscriptionAndButtonConditions(t *testing.T) {
 	e := newExtras(t)
 	ctx := context.Background()

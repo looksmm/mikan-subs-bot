@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,11 +55,30 @@ func (b *Bot) config(ctx context.Context) Config {
 	if b.x == nil || b.x.e.Menu == nil {
 		return cfg
 	}
-	edits := b.x.e.Menu.Get().Panel
-	if len(edits) == 0 {
+	menu := b.x.e.Menu.Get()
+	if menu.HomeText != "" {
+		cfg.Texts.Main = menu.HomeText
+	}
+	edits := menu.Panel
+	if len(edits) == 0 && len(menu.PanelOrder) == 0 {
 		return cfg
 	}
 	cfg.Buttons = append([]MenuButton(nil), cfg.Buttons...)
+	if len(menu.PanelOrder) > 0 {
+		order := make(map[string]int, len(menu.PanelOrder))
+		for i, id := range menu.PanelOrder {
+			order[id] = i + 1
+		}
+		rank := func(id string) int {
+			if n := order[id]; n != 0 {
+				return n
+			}
+			return len(order) + 1
+		}
+		slices.SortStableFunc(cfg.Buttons, func(a, b MenuButton) int {
+			return rank(a.ID) - rank(b.ID)
+		})
+	}
 	for i := range cfg.Buttons {
 		btn := &cfg.Buttons[i]
 		e, ok := edits[btn.ID]
@@ -71,7 +91,13 @@ func (b *Bot) config(ctx context.Context) Config {
 		if e.On != nil {
 			btn.On = *e.On
 		}
-		if btn.Action == "url" && e.URL != nil {
+		if e.Row != nil {
+			btn.Row = *e.Row
+		}
+		if btn.Action == "renew" && e.Text != nil {
+			cfg.Texts.Renew = *e.Text
+		}
+		if (btn.Action == "url" || btn.Action == "support") && e.URL != nil {
 			btn.URL = *e.URL
 		}
 		if btn.Action == "page" && e.Text != nil {

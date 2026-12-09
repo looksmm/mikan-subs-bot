@@ -99,13 +99,13 @@ details[open] > summary::before { transform: rotate(90deg); }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field label { font-size: 12px; color: var(--muted); }
 .field small { font-size: 12px; color: var(--muted); }
-input[type="text"], textarea, select {
+input[type="text"], input[type="url"], input[type="password"], textarea, select {
   width: 100%; font: inherit; color: var(--text); background: var(--field);
   border: 1px solid var(--hairline); border-radius: 12px; padding: 8px 12px;
 }
 textarea { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 select { max-width: 280px; }
-input[type="text"]:focus, textarea:focus, select:focus { outline: 2px solid var(--hairline); outline-offset: 1px; border-color: var(--muted); }
+input[type="text"]:focus, input[type="url"]:focus, input[type="password"]:focus, textarea:focus, select:focus { outline: 2px solid var(--hairline); outline-offset: 1px; border-color: var(--muted); }
 .invalid { border-color: var(--bad) !important; }
 .preview { border: 1px solid var(--hairline); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
 .rules { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }

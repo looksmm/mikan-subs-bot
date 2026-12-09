@@ -19,18 +19,31 @@ import (
 // menuKey is where the menu lives in the panel's store.
 const menuKey = "menu"
 
+// NativeButtonEdit changes the appearance of an existing Telegram action.
+type NativeButtonEdit struct {
+	Icon   string `json:"icon,omitempty"`
+	Label  string `json:"label,omitempty"`
+	Hidden bool   `json:"hidden,omitempty"`
+	Style  string `json:"style,omitempty"`
+}
+
 // PanelEdit overrides only the fields edited here. The panel remains the source of other values.
 type PanelEdit struct {
-	Label *string `json:"label,omitempty"`
-	URL   *string `json:"url,omitempty"`
-	Text  *string `json:"text,omitempty"`
-	On    *bool   `json:"on,omitempty"`
+	Row    *bool                       `json:"row,omitempty"`
+	Native map[string]NativeButtonEdit `json:"native,omitempty"`
+	Rows   [][]Action                  `json:"rows,omitempty"`
+	Label  *string                     `json:"label,omitempty"`
+	URL    *string                     `json:"url,omitempty"`
+	Text   *string                     `json:"text,omitempty"`
+	On     *bool                       `json:"on,omitempty"`
 }
 
 // Menu is the tree. When it is off or has no main screen the bot uses the panel's menu.
 type Menu struct {
-	Panel map[string]PanelEdit `json:"panel,omitempty"`
-	On    bool                 `json:"on"`
+	PanelOrder []string             `json:"panel_order,omitempty"`
+	HomeText   string               `json:"home_text,omitempty"`
+	Panel      map[string]PanelEdit `json:"panel,omitempty"`
+	On         bool                 `json:"on"`
 	// Main is the screen of the main menu, for those with a subscription.
 	Main string `json:"main"`
 	// Expired is used when the selected subscription has ended.
@@ -124,6 +137,11 @@ func DefaultMenu() Menu { return Menu{Screens: []Screen{}} }
 // Normalize trims what the page sent and drops what cannot be a button: empty rows,
 // buttons without a label and a doing.
 func (m *Menu) Normalize() {
+	m.HomeText = strings.TrimSpace(m.HomeText)
+	for id, edit := range m.Panel {
+		edit.Rows = normRows(edit.Rows)
+		m.Panel[id] = edit
+	}
 	if m.Screens == nil {
 		m.Screens = []Screen{}
 	}
@@ -165,7 +183,22 @@ func normRows(rows [][]Action) [][]Action {
 
 // Valid checks the menu as the page saves it.
 func (m *Menu) Valid() error {
+	orderIDs := map[string]bool{}
+	for _, id := range m.PanelOrder {
+		if len(m.PanelOrder) > 100 || id == "" || len(id) > 64 || orderIDs[id] {
+			return &FieldError{"panel_order", "Проверьте порядок кнопок главного меню"}
+		}
+		orderIDs[id] = true
+	}
+	if utf8.RuneCountInString(m.HomeText) > MaxText {
+		return &FieldError{"home_text", "Сократите текст главного меню"}
+	}
 	for id, e := range m.Panel {
+		for key, btn := range e.Native {
+			if key == "" || btn.Icon != "" && !emojiID.MatchString(btn.Icon) || len(key) > 32 || utf8.RuneCountInString(btn.Label) > MaxLabel || !slices.Contains(Styles, btn.Style) {
+				return &FieldError{"panel." + id, "Проверьте надпись и цвет кнопки экрана"}
+			}
+		}
 		if id == "" || len(id) > 64 || e.Label != nil && (strings.TrimSpace(*e.Label) == "" || utf8.RuneCountInString(*e.Label) > MaxLabel) || e.URL != nil && !tgate.SafeURL(*e.URL) || e.Text != nil && utf8.RuneCountInString(*e.Text) > MaxText {
 			return &FieldError{"panel", "проверьте надпись, адрес и текст кнопки панели"}
 		}
@@ -190,6 +223,11 @@ func (m *Menu) Valid() error {
 			return err
 		}
 		ids[s.ID] = true
+	}
+	for id, e := range m.Panel {
+		if err := validRows("panel."+id+".rows", e.Rows, ids, "экран панели"); err != nil {
+			return err
+		}
 	}
 	for i, s := range m.Screens {
 		if err := validRows(fmt.Sprintf("screens.%d.rows", i), s.Rows, ids, "раздел «"+cmpOr(s.Name, s.ID)+"»"); err != nil {

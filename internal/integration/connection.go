@@ -110,7 +110,7 @@ func (c *Connection) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if v.Key == "" {
-		return nil, errors.New("укажите ключ SDK во вкладке «Вебхуки»")
+		return nil, errors.New("укажите ключ SDK во вкладке «Настройки»")
 	}
 	r := req.Clone(req.Context())
 	r.Header.Del("Authorization")

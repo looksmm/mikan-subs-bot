@@ -37,7 +37,7 @@ type Deps struct {
 	WebhookURL string
 	Connection *integration.Connection
 	Webhook    http.Handler
-	PanelMenu  func(context.Context) []tgbot.MenuButton
+	PanelMenu  func(context.Context) tgbot.PanelLayout
 	ID         string // the addon's id in the host's state
 	State      string // the host's state file: the token the panel calls with
 	Token      string // or that token as the environment gives it (a container)
@@ -197,6 +197,7 @@ type statusView struct {
 	SDKReady         bool               `json:"sdk_ready"`
 	HookReady        bool               `json:"hook_ready"`
 	HookTypes        []string           `json:"hook_types"`
+	PanelLayout      tgbot.PanelLayout  `json:"panel_layout"`
 	PanelMenu        []tgbot.MenuButton `json:"panel_menu"`
 	Version          string             `json:"version"`
 	Loaded           bool               `json:"loaded"` // the settings were read from the panel
@@ -258,7 +259,13 @@ func status(ctx context.Context, d Deps) statusView {
 	v.WebhookURL = d.WebhookURL
 	v.HookTypes = plus.HookTypes
 	if d.PanelMenu != nil {
-		v.PanelMenu = d.PanelMenu(ctx)
+		if d.Connection != nil && !v.SDKReady {
+			v.PanelLayout = tgbot.DescribePanelMenu(tgbot.Default("ru"), "")
+			v.PanelLayout.Offline = true
+		} else {
+			v.PanelLayout = d.PanelMenu(ctx)
+		}
+		v.PanelMenu = v.PanelLayout.Buttons
 	}
 	v.About = d.AboutText
 	v.Texts = []plus.TextEntry{}
@@ -377,7 +384,8 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 			writeJSON(w, 422, apiError{Code: "integration", Message: err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]bool{"ok": true})
+		cfg, _ := d.Connection.Get(r.Context())
+		writeJSON(w, 200, map[string]bool{"ok": true, "sdk_ready": cfg.Key != "", "hook_ready": cfg.Secret != ""})
 	case "GET /status":
 		writeJSON(w, http.StatusOK, status(r.Context(), d))
 	case "PUT /settings":
@@ -629,7 +637,7 @@ func broadcastFailed(w http.ResponseWriter, d Deps, err error) {
 	case err.Error() == "broadcast_busy":
 		writeJSON(w, http.StatusConflict, apiError{Code: "busy", Message: "уже идёт рассылка: дождитесь её конца или остановите"})
 	case err.Error() == "broadcast_users":
-		writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "users", Message: "для выбора получателей по подписке дождитесь загрузки подписчиков и проверьте подключение SDK во вкладке «Вебхуки»"})
+		writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "users", Message: "для выбора получателей по подписке дождитесь загрузки подписчиков и проверьте подключение SDK во вкладке «Настройки»"})
 	case err.Error() == "not_holder":
 		writeJSON(w, http.StatusConflict, apiError{Code: "not_holder", Message: notHolderText})
 	case err.Error() == "broadcast_empty":
