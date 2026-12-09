@@ -98,6 +98,10 @@ type TrafficPackage struct {
 }
 
 type User struct {
+	// SDKLink and SDKOwner come from a fresh SDK user card, including a redacted or missing link.
+	SDKLink       *string `json:",omitempty"`
+	SDKOwner      int64   `json:",omitempty"`
+	SDKResetsAt   int64   `json:",omitempty"`
 	ID            int64
 	Name          string
 	Contact       string

@@ -98,19 +98,26 @@ var tgEmoji = regexp.MustCompile(`<tg-emoji[^>]*>(.*?)</tg-emoji>`)
 // SendPhoto posts a picture by its address (Telegram fetches it) with an HTML caption and
 // buttons; a caption Telegram cannot parse goes as plain text.
 func (c *Client) SendPhoto(ctx context.Context, chat int64, photo, caption string, kb *Keyboard, silent bool) (Message, error) {
+	return c.SendMedia(ctx, chat, "photo", photo, caption, kb, silent)
+}
+func (c *Client) SendMedia(ctx context.Context, chat int64, kind, source, caption string, kb *Keyboard, silent bool) (Message, error) {
+	method := map[string]string{"photo": "sendPhoto", "video": "sendVideo", "animation": "sendAnimation", "document": "sendDocument"}[kind]
+	if method == "" {
+		return Message{}, errors.New("unsupported media type")
+	}
 	var m Message
-	in := map[string]any{"chat_id": chat, "photo": photo, "caption": caption, "parse_mode": "HTML"}
+	in := map[string]any{"chat_id": chat, kind: source, "caption": caption, "parse_mode": "HTML"}
 	if silent {
 		in["disable_notification"] = true
 	}
 	if kb != nil {
 		in["reply_markup"] = kb
 	}
-	err := c.call(ctx, "sendPhoto", in, &m)
+	err := c.call(ctx, method, in, &m)
 	if unparsable(err) {
 		delete(in, "parse_mode")
 		in["caption"] = PlainText(caption)
-		err = c.call(ctx, "sendPhoto", in, &m)
+		err = c.call(ctx, method, in, &m)
 	}
 	return m, err
 }

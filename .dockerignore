@@ -3,3 +3,4 @@ dist
 tools
 deploy
 *.png
+node_modules

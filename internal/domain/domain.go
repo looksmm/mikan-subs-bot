@@ -256,6 +256,12 @@ func State(u db.User, grants int64, now time.Time) string {
 
 // NextReset is when the traffic counter of the current period drops to zero.
 func NextReset(u db.User, now time.Time) (time.Time, bool) {
+	if u.SDKLink != nil {
+		if u.SDKResetsAt == 0 {
+			return time.Time{}, false
+		}
+		return time.Unix(u.SDKResetsAt, 0).UTC(), true
+	}
 	switch u.ResetStrategy {
 	case "month_start":
 		// Monthly: on the billing day, or the 1st without one.

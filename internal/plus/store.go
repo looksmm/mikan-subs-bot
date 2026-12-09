@@ -48,6 +48,8 @@ func (s *Store) Loaded() bool { return s.loaded.Load() }
 
 // Load reads the settings from the panel; none saved yet is the defaults.
 func (s *Store) Load(ctx context.Context) error {
+	s.save.Lock()
+	defer s.save.Unlock()
 	b, _, err := s.kv.Get(ctx, settingsKey)
 	if errors.Is(err, ErrNotFound) {
 		d := Default()

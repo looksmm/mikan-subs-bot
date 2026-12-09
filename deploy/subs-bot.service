@@ -10,7 +10,9 @@ Type=simple
 Environment=BOT_ADDON_STATE=/opt/mikan/addons/state.json
 Environment=BOT_ADDON_ID=subs-bot
 Environment=BOT_LISTEN=127.0.0.1:18490
-ExecStart=/usr/local/bin/subs-bot
+WorkingDirectory=/opt/subs-bot
+Environment="NODE_OPTIONS=--jitless --max-old-space-size=64"
+ExecStart=/usr/bin/node /opt/subs-bot/service/main.js
 Restart=always
 RestartSec=3
 # It reads one file of root's and talks HTTP: nothing else.

@@ -9,15 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
 	"subsbot/internal/billing"
 	"subsbot/internal/domain"
-	"subsbot/internal/events"
 	"subsbot/internal/tgate"
 )
 
@@ -155,6 +152,7 @@ func rpcWrite(w http.ResponseWriter, status int, v any) {
 type Remote struct {
 	base, token string
 	hc          *http.Client
+	sdk         *Remote
 	shop        Shop
 }
 
@@ -170,6 +168,12 @@ func NewRemote(base, token string, hc *http.Client) *Remote {
 
 // call runs method with args and reads its results into outs.
 func (r *Remote) call(ctx context.Context, method string, args []any, outs ...any) error {
+	if r.sdk != nil {
+		switch method {
+		case "Config", "Brand", "SupportURL", "SubURL", "MiniAppURL", "User", "Tariff", "GrantsLeft", "Pools", "DeviceBinding", "DeviceCount", "Devices", "DeviceTraffic":
+			return r.sdk.call(ctx, method, args, outs...)
+		}
+	}
 	if args == nil {
 		args = []any{}
 	}
@@ -215,51 +219,6 @@ func (r *Remote) call(ctx context.Context, method string, args []any, outs ...an
 	return nil
 }
 
-// Events reads the panel's feed of the events of the given types, waiting up to wait for
-// one to come (GET /events).
-func (r *Remote) Events(ctx context.Context, wait time.Duration, types []string) ([]events.Event, error) {
-	q := url.Values{"wait": {strconv.Itoa(int(wait / time.Second))}, "types": {strings.Join(types, ",")}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/events?"+q.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+r.token)
-	resp, err := r.hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("events: HTTP %d", resp.StatusCode)
-	}
-	var feed struct {
-		Events []events.Event `json:"events"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, rpcMaxBody)).Decode(&feed); err != nil {
-		return nil, err
-	}
-	return feed.Events, nil
-}
-
-// Ack tells the panel an event was handled, so that the feed does not hand it out again
-// (POST /events/ack).
-func (r *Remote) Ack(ctx context.Context, id int64) error {
-	body, _ := json.Marshal(map[string]int64{"id": id})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.base+"/events/ack", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+r.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.hc.Do(req)
-	if err != nil {
-		return err
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		return errors.New("ack: HTTP " + resp.Status)
-	}
-	return nil
-}
-
 var _ Shop = remoteShop{}
+
+func (r *Remote) UseSDK(client *http.Client) { r.sdk = NewRemote("http://sdk", "", client) }

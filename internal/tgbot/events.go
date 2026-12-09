@@ -24,7 +24,7 @@ import (
 //
 // The bot.* events are deprecated: Notifications keeps writing them for one release so the
 // bot builds released before the payment events carried what the bot needs keep working. This
-// build does not read them (EventTypes), so no message comes twice.
+// build does not handle them, so no message comes twice.
 type PaymentMessage struct {
 	Payment  db.Payment `json:"payment"`
 	User     db.User    `json:"user"`
@@ -62,10 +62,6 @@ func (n Notifications) TrialNotGiven(ctx context.Context, p db.Payment) {
 	n.emit(ctx, events.BotTrialNotGiven, PaymentMessage{Payment: p})
 }
 
-// EventTypes are the events HandleEvent acts on.
-var EventTypes = []string{events.PaymentPaid, events.PaymentRefunded, events.TrialNotGiven,
-	events.UserExpiring, events.UserExpired, events.Traffic90, events.Traffic100}
-
 // gone: the subscription of a payment is not there for the bot any more: deleted, or moved to
 // an account that is not talking to it. Retrying would not change that.
 func gone(err error) bool {
@@ -90,6 +86,9 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 				}
 				u = db.User{} // deleted since: a refund still says the money is back
 			}
+		}
+		if u.SDKLink != nil && u.SDKOwner != e.TgID {
+			u = db.User{}
 		}
 		if e.Type == events.PaymentPaid {
 			if u.ID == 0 {
@@ -118,8 +117,14 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 		_ = json.Unmarshal(e.Data, &n)
 		kind := noticeKind(e.Type, n.Days)
 		u, err := b.d.Backend.User(ctx, e.UserID)
+		if gone(err) {
+			return nil
+		}
 		if err != nil {
 			return err
+		}
+		if u.SDKLink != nil && u.SDKOwner != e.TgID {
+			return nil
 		}
 		if b.autoEvent(ctx, e, u) { // plus: the admin's message in place of the panel's
 			return nil
@@ -137,4 +142,55 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 		}, b.countBuiltin(kind))
 	}
 	return nil
+}
+
+// WebhookMessage delivers the administrator's additional reaction to a signed event.
+func (b *Bot) WebhookMessage(ctx context.Context, e events.Event) error {
+	rule, ok := b.x.e.Auto.Get().Hooks[e.Type]
+	if !ok || !rule.On {
+		return nil
+	}
+	chat := rule.Chat
+	if chat == 0 {
+		chat = e.TgID
+	}
+	if chat == 0 {
+		return nil
+	}
+	pm := b.prepareMsg(ctx, rule.Message, "h."+e.Type)
+	vars := map[string]string{"brand": pm.brand, "first_name": b.firstName(chat), "event": e.Type, "event_id": strconv.FormatInt(e.ID, 10), "user_id": strconv.FormatInt(e.UserID, 10)}
+	// Payload fields are escaped by the template renderer; never render arbitrary objects.
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(e.Data, &fields)
+	for key, raw := range fields {
+		var val string
+		if json.Unmarshal(raw, &val) == nil {
+			vars["data_"+key] = val
+			continue
+		}
+		if string(raw) == "true" || string(raw) == "false" {
+			vars["data_"+key] = string(raw)
+			continue
+		}
+		var n json.Number
+		if json.Unmarshal(raw, &n) == nil {
+			vars["data_"+key] = n.String()
+		}
+	}
+	if e.TgID == chat {
+		pm.subject = e.UserID
+	}
+	done := make(chan error, 1)
+	b.queueAdmin(chat, pm, vars, e.UserID != 0 && chat == e.TgID, "notice", func(err error) { done <- err })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		var ae *tgate.APIError
+		if errors.As(err, &ae) && (ae.Code == 400 || ae.Code == 403) {
+			b.d.Log.Warn("webhook message refused", "event", e.ID, "telegram_code", ae.Code)
+			return nil
+		}
+		return err
+	}
 }

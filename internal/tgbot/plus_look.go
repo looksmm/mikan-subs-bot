@@ -125,7 +125,7 @@ func (b *Bot) readLookCtx() *lookCtx {
 
 // dressed are the methods whose body carries a text or buttons to dress.
 var dressed = map[string]bool{"sendMessage": true, "editMessageText": true, "editMessageReplyMarkup": true,
-	"sendPhoto": true, "editMessageCaption": true, "sendAnimation": true, "sendVideo": true}
+	"sendPhoto": true, "editMessageCaption": true, "sendDocument": true, "sendAnimation": true, "sendVideo": true}
 
 // dress puts the look on a call's JSON body; ok is false when nothing changed.
 func (b *Bot) dress(method string, body []byte) ([]byte, bool) {

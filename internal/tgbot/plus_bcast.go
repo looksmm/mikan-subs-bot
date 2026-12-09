@@ -420,7 +420,11 @@ func (b *Bot) sendJob(ctx context.Context, j *plus.Broadcast) error {
 			}
 			sub := pickSub(byTg[tg])
 			inFlight.Add(1)
-			b.queueAdmin(tg, pm, b.msgVars(w, pm.brand, tg, sub), sub != nil && sub.Works(), "bulk", doneOf(idx))
+			delivery := pm
+			if sub != nil {
+				delivery.subject = sub.ID
+			}
+			b.queueAdmin(tg, delivery, b.msgVars(w, pm.brand, tg, sub), sub != nil && sub.Works(), "bulk", doneOf(idx))
 		}
 	}
 	// What is in the outbox goes out before the job ends.

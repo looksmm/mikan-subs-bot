@@ -124,7 +124,21 @@
       check.checked = !!cur;
       const label = el("input", { type: "text", maxlength: "40", spellcheck: "false", placeholder: b.name, value: cur ? cur.label || "" : "" });
       label.disabled = !cur;
+      const welcome = el("input", {type:"checkbox"});
+      const hide = () => (draft.welcome && draft.welcome.hide) || [];
+      const syncWelcome = () => {
+        welcome.disabled = b.off || (a.on && check.checked);
+        welcome.checked = !welcome.disabled && !hide().includes(id);
+      };
+      syncWelcome();
+      welcome.addEventListener("change", () => {
+        const ids = new Set(hide());
+        if (welcome.checked) ids.delete(id); else ids.add(id);
+        draft.welcome = {hide:[...ids]};
+        changed();
+      });
       const sync = () => {
+        syncWelcome();
         const i = a.items.findIndex((x) => x.id === id);
         if (check.checked && i < 0) a.items.push({ id, label: label.value });
         if (!check.checked && i >= 0) a.items.splice(i, 1);
@@ -136,33 +150,7 @@
       label.addEventListener("input", sync);
       box.append(el("div", { class: "about-item" },
         el("label", { class: "switch" }, check, el("span", {}, el("b", { text: b.name }), " ", el("small", { class: "muted", text: b.off ? "выключена в меню панели" : (b.key.startsWith("page:") ? "страница" : "ссылка") }))),
-        label));
-    }
-  }
-
-  // renderWelcome: a switch per admin's link or page button, on while it shows to newcomers.
-  function renderWelcome() {
-    const box = $("welcome");
-    box.replaceChildren();
-    const own = view.buttons.filter((b) => b.key.startsWith("btn:") || b.key.startsWith("page:"));
-    if (!own.length) {
-      box.append(el("p", { class: "empty", text: "Своих кнопок-ссылок и страниц в меню панели нет." }));
-      return;
-    }
-    draft.welcome = draft.welcome || { hide: [] };
-    for (const b of own) {
-      const id = b.key.slice(b.key.indexOf(":") + 1);
-      const input = el("input", { type: "checkbox" });
-      input.checked = !b.off && !draft.welcome.hide.includes(id);
-      input.disabled = !!b.off;
-      input.addEventListener("change", () => {
-        const hide = new Set(draft.welcome.hide);
-        if (input.checked) hide.delete(id); else hide.add(id);
-        draft.welcome.hide = [...hide];
-        changed();
-      });
-      box.append(el("label", { class: "switch welcome-row" }, input,
-        el("span", {}, el("b", { text: b.name }), " ", el("small", { class: "muted", text: b.off ? "выключена в меню панели" : (b.key.startsWith("page:") ? "страница" : "ссылка") }))));
+        label, el("label",{class:"switch"},welcome,"В приветствии")));
     }
   }
 
@@ -297,7 +285,6 @@
     $("test-chat").value = draft.test_chat ? String(draft.test_chat) : "";
     emojiRows = Object.entries(draft.look.emoji || {}).map(([c, id]) => ({ c, id }));
     renderIcons();
-    renderWelcome();
     renderAbout();
     renderEmoji();
     renderTexts();
@@ -357,7 +344,7 @@
     $("save").disabled = false;
     if (!x.ok) {
       showError("Не сохранилось (" + (x.where === "menu" ? "меню" : "автосообщения") + "): " + failText(x.r));
-      showTab(x.where === "menu" ? "menu" : "auto");
+      showTab(x.where === "menu" ? "menu" : x.r.body?.field?.startsWith("hooks") ? "hooks" : "auto");
       return;
     }
     if (x.view) view = x.view;
@@ -378,7 +365,7 @@
   }
   for (const b of document.querySelectorAll(".tabs [data-tab]")) b.addEventListener("click", () => showTab(b.dataset.tab));
 
-  $("about-on").addEventListener("change", () => { draft.about.on = $("about-on").checked; changed(); });
+  $("about-on").addEventListener("change", () => { draft.about.on = $("about-on").checked; renderAbout(); changed(); });
   $("about-support").addEventListener("change", () => { draft.about.with_support = $("about-support").checked; changed(); });
   $("about-label").addEventListener("input", () => { draft.about.label = $("about-label").value; changed(); });
   $("about-text").addEventListener("input", () => { draft.about.text = $("about-text").value; changed(); });

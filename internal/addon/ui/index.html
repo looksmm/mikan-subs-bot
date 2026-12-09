@@ -32,7 +32,7 @@
     <button type="button" role="tab" data-tab="texts" aria-selected="false">Тексты и экраны</button>
     <button type="button" role="tab" data-tab="look" aria-selected="false">Иконки и цвета</button>
     <button type="button" role="tab" data-tab="about" aria-selected="false">О сервисе</button>
-    <button type="button" role="tab" data-tab="welcome" aria-selected="false">Первый экран</button>
+    <button type="button" role="tab" data-tab="hooks" aria-selected="false">Вебхуки</button>
   </nav>
 
   <div class="tab" data-panel="menu">
@@ -52,11 +52,18 @@
           <select id="menu-welcome" disabled></select>
         </div>
       </div>
+      <div class="field narrow"><label for="menu-expired">Истёкшая подписка</label><select id="menu-expired" disabled></select></div>
+      <h3>Разделы</h3>
       <div class="cards" id="screens"><p class="empty">Загрузка…</p></div>
       <div class="row wrap gap-top">
         <button type="button" id="screen-add" disabled>+ Раздел</button>
         <button type="button" id="menu-starter" disabled hidden>Начать с готового меню</button>
       </div>
+    </section>
+    <section>
+      <h2>Кнопки и страницы панели</h2>
+      <p class="hint">Эти объекты созданы в Telegram → Меню и тексты. Изменения здесь действуют в этом боте. Сброс возвращает значения панели.</p>
+      <div class="cards" id="panel-menu"></div>
     </section>
   </div>
 
@@ -186,18 +193,28 @@
     </section>
   </div>
 
-  <div class="tab" data-panel="welcome" hidden>
+  <div class="tab" data-panel="hooks" hidden>
     <section>
-      <h2>Первый экран</h2>
-      <p class="hint">Если во вкладке «Меню» выбран свой первый экран, эти настройки не действуют. Без него тот, у кого ещё нет подписки, видит вместо меню приветствие mikan: пробный период, покупку и поддержку. Ваши кнопки-ссылки и страницы из «Telegram → Меню и тексты» (соглашение, конфиденциальность) бот показывает там же, внизу, тем же рядом, что и в меню. Здесь можно убрать лишние.</p>
-      <div class="welcome" id="welcome"><p class="empty">Загрузка…</p></div>
+      <h2>Подключение панели</h2>
+      <p class="hint" id="connection-state"></p>
+      <div class="field"><label for="sdk-base">Адрес API из настроек панели</label><input id="sdk-base" type="password" autocomplete="off" placeholder="https://panel.example/…/api/v1"></div>
+      <div class="field"><label for="sdk-key">Ключ SDK</label><input id="sdk-key" type="password" autocomplete="off" placeholder="mk_…"><small>Для кнопок копирования и QR нужен ключ с полным доступом. Панель скрывает ссылки подписок от ключей только для чтения.</small></div>
+      <div class="field"><label for="hook-secret">Секрет входящего вебхука</label><input id="hook-secret" type="password" autocomplete="off" placeholder="whsec_…"></div>
+      <button type="button" id="connect-save">Сохранить подключение</button>
+      <small id="connect-result" role="status"></small>
+      <p class="hint">В панели откройте Настройки → Безопасность → Вебхуки. Адрес для панели на этом сервере — <code id="hook-url">/webhooks/mikan</code>. Для адреса на этом сервере включите локальные назначения. Выберите события, сохраните выданный секрет здесь и отправьте тест из панели.</p>
+    </section>
+    <section>
+      <h2>Реакции на события</h2>
+      <p class="hint">Для каждого события можно отправить дополнительное сообщение подписчику или в указанный чат. Для штатных уведомлений об оплате и сроках тоже включите соответствующие события в панели.</p>
+      <div class="cards" id="hooks"></div>
     </section>
   </div>
 
   <section>
     <details id="transfer">
       <summary><h3>Перенос настроек</h3></summary>
-      <p class="hint">Все настройки этой страницы одним текстом: оформление, тексты, «О сервисе», меню, автосообщения. Сохраните его себе перед тем, как удалять или переставлять аддон: при удалении панель стирает всё, что аддон хранил. На другой панели вставьте этот текст и нажмите «Загрузить». Список чатов и рассылки не переносятся.</p>
+      <p class="hint">Выгрузка включает оформление, тексты, «О сервисе», меню, автосообщения и реакции на вебхуки. Адрес панели, ключ SDK и секрет вебхука вводятся отдельно. Сохраните его себе перед тем, как удалять или переставлять аддон: при удалении панель стирает всё, что аддон хранил. На другой панели вставьте этот текст и нажмите «Загрузить». Список чатов и рассылки не переносятся.</p>
       <div class="row wrap">
         <button type="button" id="export" class="small-btn">Выгрузить</button>
         <button type="button" id="export-select" class="small-btn" hidden>Выделить всё</button>

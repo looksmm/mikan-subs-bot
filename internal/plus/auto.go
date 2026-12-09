@@ -18,7 +18,8 @@ const autoKey = "auto"
 // Auto is the admin's automatic messages: their own rules, and the bot's own messages (a
 // payment, a refund, the reminders) as the admin words them.
 type Auto struct {
-	Rules []Rule `json:"rules"`
+	Hooks map[string]Hook `json:"hooks,omitempty"`
+	Rules []Rule          `json:"rules"`
 	// Builtin: the bot's own messages by key (Builtins), as the admin set them.
 	Builtin map[string]Builtin `json:"builtin,omitempty"`
 	Saved   int64              `json:"saved"`
@@ -56,6 +57,7 @@ type Rule struct {
 // Message is what an automatic message or a broadcast says: a text (Markdown with
 // variables), a picture by its address, and buttons.
 type Message struct {
+	Media *Media     `json:"media,omitempty"`
 	Text  string     `json:"text"`
 	Photo string     `json:"photo,omitempty"`
 	Rows  [][]Action `json:"rows"`
@@ -153,6 +155,10 @@ func DefaultAuto() Auto { return Auto{Rules: []Rule{}} }
 
 // Normalize trims what the page sent.
 func (a *Auto) Normalize() {
+	for k, h := range a.Hooks {
+		h.Message.Normalize()
+		a.Hooks[k] = h
+	}
 	if a.Rules == nil {
 		a.Rules = []Rule{}
 	}
@@ -196,11 +202,23 @@ func (a *Auto) Normalize() {
 // Normalize trims a message.
 func (m *Message) Normalize() {
 	m.Text, m.Photo = strings.TrimSpace(m.Text), strings.TrimSpace(m.Photo)
+	m.Media = m.Media.normalized()
 	m.Rows = normRows(m.Rows)
 }
 
 // Valid checks the automatic messages as the page saves them.
 func (a *Auto) Valid() error {
+	for typ, h := range a.Hooks {
+		if h.On && strings.HasPrefix(typ, "node.") && h.Chat == 0 {
+			return &FieldError{"hooks." + typ + ".chat", "для события узла нужен Telegram ID чата"}
+		}
+		if !slices.Contains(HookTypes, typ) || h.Chat < -(1<<52) || h.Chat > 1<<52 {
+			return &FieldError{"hooks", "проверьте событие и Telegram ID получателя"}
+		}
+		if err := h.Message.Valid("hooks."+typ, typ); err != nil {
+			return err
+		}
+	}
 	if len(a.Rules) > MaxRules {
 		return &FieldError{"rules", fmt.Sprintf("автосообщений не больше %d", MaxRules)}
 	}
@@ -249,9 +267,15 @@ func (a *Auto) Valid() error {
 // Valid checks a message: a text or a picture, the caption's bound under a picture, the
 // buttons. A button's screen is looked up when it is sent: the menu may change after.
 func (m *Message) Valid(field, where string) error {
+	if m.Media != nil && m.Photo != "" {
+		return &FieldError{field, "выберите одно вложение"}
+	}
+	if err := m.Media.valid(field, m.Text); err != nil {
+		return err
+	}
 	n := utf8.RuneCountInString(m.Text)
 	switch {
-	case m.Text == "" && m.Photo == "":
+	case m.Text == "" && m.Photo == "" && m.Media == nil:
 		return &FieldError{field + ".text", where + ": нужен текст или картинка"}
 	case m.Photo != "" && !httpsURL(m.Photo):
 		return &FieldError{field + ".photo", where + ": адрес картинки должен начинаться с https://"}
@@ -276,3 +300,49 @@ func (a *Auto) Rule(id string) (Rule, bool) {
 	}
 	return Rule{}, false
 }
+
+type Media struct {
+	Kind   string `json:"kind"`
+	Source string `json:"source"`
+}
+
+var fileID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
+
+func (m *Media) normalized() *Media {
+	if m == nil {
+		return nil
+	}
+	return &Media{Kind: strings.TrimSpace(m.Kind), Source: strings.TrimSpace(m.Source)}
+}
+
+func (m *Media) valid(field, text string) error {
+	if m == nil {
+		return nil
+	}
+	if !slices.Contains([]string{"photo", "animation", "video", "document"}, m.Kind) || !(fileID.MatchString(m.Source) || httpsURL(m.Source)) {
+		return &FieldError{field + ".media", "укажите тип вложения и HTTPS-адрес или file_id Telegram"}
+	}
+	if utf8.RuneCountInString(text) > MaxPhotoText {
+		return &FieldError{field + ".text", "подпись вложения — до 1000 символов"}
+	}
+	return nil
+}
+
+// Attachment also reads photos stored by previous versions.
+func (m Message) Attachment() *Media {
+	if m.Media != nil {
+		return m.Media
+	}
+	if m.Photo != "" {
+		return &Media{Kind: "photo", Source: m.Photo}
+	}
+	return nil
+}
+
+type Hook struct {
+	On      bool    `json:"on"`
+	Chat    int64   `json:"chat,omitempty"` // 0 uses the Telegram ID in the signed event
+	Message Message `json:"message"`
+}
+
+var HookTypes = []string{"payment.paid", "payment.refunded", "user.created", "user.granted", "user.expiring", "user.expired", "user.started", "user.switched", "user.removed", "traffic.90", "traffic.100", "trial.started", "trial.not_given", "device.bound", "device.unbound", "node.down", "node.up", "balance.topup"}

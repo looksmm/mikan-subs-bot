@@ -50,12 +50,16 @@ type Users struct {
 	at      time.Time
 	err     error
 	reading bool
+	linked  func(context.Context, int64) ([]int64, error)
 }
 
 func NewUsers(base, token string, log *slog.Logger) *Users {
 	return &Users{base: strings.TrimRight(base, "/"), token: token, hc: &http.Client{Timeout: 20 * time.Second}, log: log}
 }
 
+func NewSDKUsers(client *http.Client, log *slog.Logger, linked func(context.Context, int64) ([]int64, error)) *Users {
+	return &Users{base: "http://sdk", hc: client, log: log, linked: linked}
+}
 func (u *Users) get(ctx context.Context, path string, q url.Values, out any) error {
 	ref := u.base + path
 	if len(q) > 0 {
@@ -79,6 +83,9 @@ func (u *Users) get(ctx context.Context, path string, q url.Values, out any) err
 	case http.StatusOK:
 		return json.Unmarshal(b, out)
 	case http.StatusForbidden:
+		if u.linked != nil {
+			return errors.New("SDK не разрешил чтение подписчиков")
+		}
 		return ErrNoUsersAll
 	case http.StatusNotFound:
 		return ErrNotFound
@@ -115,6 +122,26 @@ func (u *Users) All(ctx context.Context) ([]Sub, error) {
 
 // OfTg reads the subscriptions linked to the Telegram account tg, now.
 func (u *Users) OfTg(ctx context.Context, tg int64) ([]Sub, error) {
+	if u.linked != nil {
+		ids, err := u.linked(ctx, tg)
+		if err != nil {
+			return nil, err
+		}
+		var out []Sub
+		for _, id := range ids {
+			s, err := u.One(ctx, id)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if s.TgID != nil && *s.TgID == tg {
+				out = append(out, s)
+			}
+		}
+		return out, nil
+	}
 	var out []Sub
 	after := int64(0)
 	for range 50 {
@@ -138,6 +165,13 @@ func (u *Users) OfTg(ctx context.Context, tg int64) ([]Sub, error) {
 		after = *p.Next
 	}
 	return out, nil
+}
+
+// TariffNames returns the full SDK catalogue, including plans without subscribers.
+func (u *Users) TariffNames(ctx context.Context) ([]string, error) {
+	var names []string
+	err := u.get(ctx, "/tariffs", nil, &names)
+	return names, err
 }
 
 // One reads the subscription id.

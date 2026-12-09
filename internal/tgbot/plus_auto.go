@@ -152,7 +152,7 @@ func (b *Bot) ownTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 			}
 			if r.Trigger == "no_sub" {
 				if !usersOK {
-					b.x.auto.warn(b.d.Log, "auto: «не оформил подписку» needs the permission «Все пользователи» to tell who bought")
+					b.x.auto.warn(b.d.Log, "auto: «не оформил подписку» needs the panel subscriber list to check purchases")
 					continue
 				}
 				if len(byTg[tg]) > 0 {
@@ -253,6 +253,7 @@ func (b *Bot) autoEvent(ctx context.Context, e events.Event, u db.User) (replace
 			continue
 		}
 		pm := b.prepareMsg(ctx, r.Message, "r."+r.ID)
+		pm.subject = u.ID
 		b.queueAdmin(e.TgID, pm, b.autoVars(ctx, wordsFor(b.config(ctx).Lang), pm.brand, e.TgID, &u, nil), u.ID != 0, "notice", nil)
 	}
 	return replace
@@ -270,7 +271,7 @@ func (b *Bot) sendDue(ctx context.Context, r plus.Rule, it plus.DueItem) {
 			return // the subscription is gone: nothing to say about it
 		case errors.Is(err, plus.ErrNoUsersAll):
 			if r.Trigger == "expired" || r.Trigger == "expiring" {
-				b.x.auto.warn(b.d.Log, "auto: a delayed message about the term needs the permission «Все пользователи» to tell a renewed subscription")
+				b.x.auto.warn(b.d.Log, "auto: a delayed message about the term needs the panel subscriber list to check renewals")
 				return
 			}
 		default:
@@ -295,6 +296,7 @@ func (b *Bot) sendDue(ctx context.Context, r plus.Rule, it plus.DueItem) {
 		}
 	}
 	pm := b.prepareMsg(ctx, r.Message, "r."+r.ID)
+	pm.subject = it.User
 	b.queueAdmin(it.TgID, pm, b.autoVars(ctx, wordsFor(b.config(ctx).Lang), pm.brand, it.TgID, nil, sub), sub != nil && sub.Works(), "notice", nil)
 }
 
@@ -315,17 +317,30 @@ func (b *Bot) autoVars(ctx context.Context, w *words, brand string, tg int64, u 
 // working subscription and for the rest, and the panel's settings it needs, read once. A
 // broadcast to thousands asks the panel nothing per message.
 type adminMsg struct {
-	m     plus.Message
-	tag   string // the message's name in the counts: r.<rule>, m.<key>, b.<job>
-	brand string
-	quiet bool               // the panel's quiet night
-	kb    [2]*tgate.Keyboard // [0] without a subscription, [1] with one
+	m        plus.Message
+	tag      string // the message's name in the counts: r.<rule>, m.<key>, b.<job>
+	brand    string
+	cfg      Config
+	subject  int64 // subscription this particular delivery concerns
+	personal bool
+	quiet    bool               // the panel's quiet night
+	kb       [2]*tgate.Keyboard // [0] without a subscription, [1] with one
 }
 
 func (b *Bot) prepareMsg(ctx context.Context, m plus.Message, tag string) adminMsg {
 	cfg := b.config(ctx)
 	w := wordsFor(cfg.Lang)
-	pm := adminMsg{m: m, tag: tag, brand: b.brand(ctx), quiet: cfg.QuietNight}
+	pm := adminMsg{m: m, tag: tag, cfg: cfg, brand: b.brand(ctx), quiet: cfg.QuietNight}
+	for _, row := range m.Rows {
+		for _, a := range row {
+			if a.Status != "" || len(a.Tariffs) > 0 || strings.Contains(a.URL, "{") || a.Do == "qr" || a.Do == "copy" {
+				pm.personal = true
+			}
+		}
+	}
+	if pm.personal {
+		return pm
+	}
 	for i, s := range []subsOf{{}, {ok: true, n: 1}} {
 		if rows := b.actionRows(ctx, cfg, w, 0, m.Rows, "", true, tag, s); len(rows) > 0 {
 			pm.kb[i] = &tgate.Keyboard{InlineKeyboard: rows}
@@ -338,16 +353,39 @@ func (b *Bot) prepareMsg(ctx context.Context, m plus.Message, tag string) adminM
 // pace; done hears how it went. vars must hold the brand (adminMsg.vars). The automatic
 // notices go silent at night, as the panel's.
 func (b *Bot) queueAdmin(chat int64, pm adminMsg, vars map[string]string, withSub bool, lane string, done func(error)) {
-	text := render(pm.m.Text, vars)
-	kb := pm.kb[0]
-	if withSub {
-		kb = pm.kb[1]
-	}
+	vars["tg_id"] = strconv.FormatInt(chat, 10)
 	send := func(ctx context.Context, c *tgate.Client) error {
 		ctx = tgate.WithPriority(ctx, lane)
+		kb := pm.kb[0]
+		if withSub {
+			kb = pm.kb[1]
+		}
+		if pm.personal || strings.Contains(pm.m.Text, "{link}") && vars["link"] == "" {
+			s, err := b.messageSubscription(ctx, chat, pm.subject)
+			if err != nil {
+				return err
+			}
+			if s.ok {
+				u := s.u
+				s.link = b.subURL(ctx, u)
+				if needsTariff(pm.m.Rows) {
+					s.tariff = b.tariffName(ctx, u.TariffID.Int64, u.TariffID.Valid)
+				}
+			}
+			if vars["link"] == "" {
+				vars["link"] = s.link
+			}
+			if pm.personal {
+				kb = nil
+				if rows := b.actionRows(ctx, pm.cfg, wordsFor(pm.cfg.Lang), chat, pm.m.Rows, "", true, pm.tag, s); len(rows) > 0 {
+					kb = &tgate.Keyboard{InlineKeyboard: rows}
+				}
+			}
+		}
+		text := render(pm.m.Text, vars)
 		silent := pm.quiet && night(b.d.Now())
-		if pm.m.Photo != "" {
-			_, err := c.SendPhoto(ctx, chat, pm.m.Photo, text, kb, silent)
+		if media := pm.m.Attachment(); media != nil {
+			_, err := c.SendMedia(ctx, chat, media.Kind, media.Source, text, kb, silent)
 			return err
 		}
 		_, err := c.Send(ctx, chat, text, kb, silent)
@@ -366,6 +404,28 @@ func (b *Bot) queueAdmin(chat int64, pm adminMsg, vars map[string]string, withSu
 		return
 	}
 	b.d.Outbox.Notice(chat, send, counted)
+}
+
+// A broadcast carries the subscription selected from the SDK list. Recheck its
+// owner before putting a credential in an outgoing message.
+func (b *Bot) messageSubscription(ctx context.Context, chat, id int64) (subsOf, error) {
+	if id > 0 {
+		u, err := b.d.Backend.User(ctx, id)
+		if gone(err) {
+			return subsOf{}, nil
+		}
+		if err != nil {
+			return subsOf{}, err
+		}
+		if u.SDKLink != nil {
+			if u.SDKOwner != chat {
+				return subsOf{}, nil
+			}
+			return subsOf{u: u, ok: true, n: 1}, nil
+		}
+	}
+	list, u, ok := b.subs(ctx, chat)
+	return subsOf{list: list, u: u, ok: ok}, nil
 }
 
 // msgVars are the variables of an admin's message to tg: the brand, the first name, and the
@@ -400,6 +460,9 @@ func (b *Bot) TestMessage(ctx context.Context, chat int64, m plus.Message) error
 	}
 	pm := b.prepareMsg(ctx, m, "")
 	vars := b.msgVars(wordsFor(b.config(ctx).Lang), pm.brand, chat, sub)
+	if sub != nil {
+		pm.subject = sub.ID
+	}
 	b.queueAdmin(chat, pm, vars, sub != nil && sub.Works(), "", func(err error) { done <- err })
 	select {
 	case err := <-done:
@@ -414,6 +477,7 @@ var Vars = []struct {
 	Key  string `json:"key"`
 	Hint string `json:"hint"`
 }{
+	{"tg_id", "Telegram ID получателя"}, {"link", "ссылка выбранной подписки"},
 	{"brand", "название сервиса"},
 	{"first_name", "имя в Telegram"},
 	{"name", "название подписки"},
@@ -444,7 +508,7 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 	}
 	byTg, at, err := e.Users.Snapshot()
 	if err != nil || at.IsZero() {
-		b.x.auto.warn(b.d.Log, "auto: messages about the end of a subscription need the permission «Все пользователи»")
+		b.x.auto.warn(b.d.Log, "auto: messages about the end of a subscription need the panel subscriber list")
 		return
 	}
 	t := now.Unix()
@@ -481,6 +545,7 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 					pm = b.prepareMsg(ctx, r.Message, "r."+r.ID)
 					prepared[r.ID] = pm
 				}
+				pm.subject = fresh.ID
 				b.queueAdmin(tg, pm, b.msgVars(w, pm.brand, tg, &fresh), fresh.Works(), "notice", nil)
 			}
 		}

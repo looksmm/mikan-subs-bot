@@ -176,6 +176,14 @@ const MaxDocument = 50 << 20
 // caption under it. The body is read from file as it goes up, with its exact length: the
 // file is never held in memory.
 func (c *Client) SendDocument(parent context.Context, chat int64, name string, file io.Reader, size int64, caption string) (Message, error) {
+	return c.upload(parent, chat, "sendDocument", "document", name, file, size, caption, nil)
+}
+
+func (c *Client) UploadPhoto(ctx context.Context, chat int64, png []byte, kb *Keyboard) (Message, error) {
+	return c.upload(ctx, chat, "sendPhoto", "photo", "subscription.png", bytes.NewReader(png), int64(len(png)), "", kb)
+}
+
+func (c *Client) upload(parent context.Context, chat int64, method, field, name string, file io.Reader, size int64, caption string, kb *Keyboard) (Message, error) {
 	if size > MaxDocument {
 		return Message{}, fmt.Errorf("a document of %d bytes is over the %d a bot may send", size, MaxDocument)
 	}
@@ -187,7 +195,14 @@ func (c *Client) SendDocument(parent context.Context, chat int64, name string, f
 	if caption != "" {
 		_ = w.WriteField("caption", caption)
 	}
-	if _, err := w.CreateFormFile("document", name); err != nil {
+	if kb != nil {
+		data, err := json.Marshal(kb)
+		if err != nil {
+			return Message{}, err
+		}
+		_ = w.WriteField("reply_markup", string(data))
+	}
+	if _, err := w.CreateFormFile(field, name); err != nil {
 		return Message{}, err
 	}
 	prefix := append([]byte(nil), head.Bytes()...)
@@ -199,14 +214,15 @@ func (c *Client) SendDocument(parent context.Context, chat int64, name string, f
 	ctx, cancel := context.WithTimeout(parent, documentTimeout)
 	defer cancel()
 	body := io.MultiReader(bytes.NewReader(prefix), io.LimitReader(file, size), bytes.NewReader(trailer))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/sendDocument", body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/"+method, body)
 	if err != nil {
 		return Message{}, err
 	}
 	req.ContentLength = int64(len(prefix)) + size + int64(len(trailer))
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	var m Message
-	return m, c.do(parent, req, &m)
+	err = c.do(parent, req, &m)
+	return m, err
 }
 
 // User is a Telegram account.
@@ -261,11 +277,16 @@ func (u *Update) UnmarshalJSON(b []byte) error {
 }
 
 // Button is an inline keyboard button: one of callback data, a link or the Mini App.
+type CopyText struct {
+	Text string `json:"text"`
+}
+
 type Button struct {
-	Text         string  `json:"text"`
-	CallbackData string  `json:"callback_data,omitempty"`
-	URL          string  `json:"url,omitempty"`
-	WebApp       *WebApp `json:"web_app,omitempty"`
+	CopyText     *CopyText `json:"copy_text,omitempty"`
+	Text         string    `json:"text"`
+	CallbackData string    `json:"callback_data,omitempty"`
+	URL          string    `json:"url,omitempty"`
+	WebApp       *WebApp   `json:"web_app,omitempty"`
 	// plus: a custom emoji before the label and a colour (Bot API 9.4), set by the admin
 	// on a button of their own; Telegram refusing them sends the button without (call).
 	Icon  string `json:"icon_custom_emoji_id,omitempty"`

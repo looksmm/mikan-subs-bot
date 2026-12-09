@@ -2,8 +2,10 @@ package plus
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -17,12 +19,22 @@ import (
 // menuKey is where the menu lives in the panel's store.
 const menuKey = "menu"
 
-// Menu is the tree. Off, or without a main screen, the bot shows mikan's menu (the panel's
-// Telegram → Menu).
+// PanelEdit overrides only the fields edited here. The panel remains the source of other values.
+type PanelEdit struct {
+	Label *string `json:"label,omitempty"`
+	URL   *string `json:"url,omitempty"`
+	Text  *string `json:"text,omitempty"`
+	On    *bool   `json:"on,omitempty"`
+}
+
+// Menu is the tree. When it is off or has no main screen the bot uses the panel's menu.
 type Menu struct {
-	On bool `json:"on"`
+	Panel map[string]PanelEdit `json:"panel,omitempty"`
+	On    bool                 `json:"on"`
 	// Main is the screen of the main menu, for those with a subscription.
 	Main string `json:"main"`
+	// Expired is used when the selected subscription has ended.
+	Expired string `json:"expired,omitempty"`
 	// Welcome is the first screen of those without a subscription; "" is mikan's (the trial,
 	// the purchase, the support).
 	Welcome string   `json:"welcome"`
@@ -32,7 +44,8 @@ type Menu struct {
 
 // Screen is one screen of the tree.
 type Screen struct {
-	ID string `json:"id"`
+	Media *Media `json:"media,omitempty"`
+	ID    string `json:"id"`
 	// Name is the admin's name of it: the page shows it, the bot never does.
 	Name string `json:"name"`
 	// Text is Markdown with variables; empty on the main menu is the panel's own text.
@@ -45,12 +58,14 @@ type Screen struct {
 // Action is a button of the admin's: what it says, how it looks and what it does. The menu's
 // screens, the automatic messages and the broadcasts are made of them.
 type Action struct {
-	Label string `json:"label"`
-	Do    string `json:"do"`
-	To    string `json:"to,omitempty"`    // do=screen: the screen's id
-	URL   string `json:"url,omitempty"`   // do=url
-	Icon  string `json:"icon,omitempty"`  // a custom emoji's id, before the label
-	Style string `json:"style,omitempty"` // primary, success, danger: the button's colour
+	Status  string   `json:"status,omitempty"`
+	Tariffs []string `json:"tariffs,omitempty"`
+	Label   string   `json:"label"`
+	Do      string   `json:"do"`
+	To      string   `json:"to,omitempty"`    // do=screen: the screen's id
+	URL     string   `json:"url,omitempty"`   // do=url
+	Icon    string   `json:"icon,omitempty"`  // a custom emoji's id, before the label
+	Style   string   `json:"style,omitempty"` // primary, success, danger: the button's colour
 }
 
 // Doing is one of the things a button can do, as the page offers them.
@@ -69,6 +84,8 @@ var Doings = []Doing{
 	{Key: "sub", Name: "Моя подписка", Hint: "срок, трафик, устройства", Sub: true},
 	{Key: "devices", Name: "Устройства", Hint: "список и отвязка", Sub: true},
 	{Key: "connect", Name: "Подключить устройство", Hint: "ссылка подписки", Sub: true},
+	{Key: "copy", Name: "Скопировать ссылку", Hint: "в буфер обмена", Sub: true},
+	{Key: "qr", Name: "QR-код подписки", Hint: "картинка для другого устройства", Sub: true},
 	{Key: "renew", Name: "Продлить", Hint: "тарифы для продления", Sub: true},
 	{Key: "traffic", Name: "Докупить трафик", Hint: "если панель продаёт пакеты", Sub: true},
 	{Key: "subs", Name: "Мои подписки", Hint: "когда их несколько", Sub: true},
@@ -79,7 +96,7 @@ var Doings = []Doing{
 	{Key: "support", Name: "Поддержка", Hint: "ссылка поддержки из панели"},
 	{Key: "app", Name: "Страница подписки", Hint: "Mini App панели"},
 	{Key: "promo", Name: "Промокоды", Hint: "Mini App, поле промокода"},
-	{Key: "url", Name: "Ссылка", Hint: "адрес https:// или tg://"},
+	{Key: "url", Name: "Ссылка", Hint: "https:// или tg://, можно использовать {link} и {tg_id}"},
 }
 
 // Does says whether key is something a button can do.
@@ -116,6 +133,7 @@ func (m *Menu) Normalize() {
 		s.ID = strings.TrimSpace(s.ID)
 		s.Name = strings.TrimSpace(s.Name)
 		s.Text = strings.TrimSpace(s.Text)
+		s.Media = s.Media.normalized()
 		s.Rows = normRows(s.Rows)
 	}
 }
@@ -147,6 +165,11 @@ func normRows(rows [][]Action) [][]Action {
 
 // Valid checks the menu as the page saves it.
 func (m *Menu) Valid() error {
+	for id, e := range m.Panel {
+		if id == "" || len(id) > 64 || e.Label != nil && (strings.TrimSpace(*e.Label) == "" || utf8.RuneCountInString(*e.Label) > MaxLabel) || e.URL != nil && !tgate.SafeURL(*e.URL) || e.Text != nil && utf8.RuneCountInString(*e.Text) > MaxText {
+			return &FieldError{"panel", "проверьте надпись, адрес и текст кнопки панели"}
+		}
+	}
 	if len(m.Screens) > MaxScreens {
 		return &FieldError{"screens", fmt.Sprintf("разделов не больше %d", MaxScreens)}
 	}
@@ -163,6 +186,9 @@ func (m *Menu) Valid() error {
 		case utf8.RuneCountInString(s.Text) > MaxText:
 			return &FieldError{f + ".text", fmt.Sprintf("текст раздела «%s» — до %d символов", s.Name, MaxText)}
 		}
+		if err := s.Media.valid(f, s.Text); err != nil {
+			return err
+		}
 		ids[s.ID] = true
 	}
 	for i, s := range m.Screens {
@@ -171,6 +197,8 @@ func (m *Menu) Valid() error {
 		}
 	}
 	switch {
+	case m.Expired != "" && !ids[m.Expired]:
+		return &FieldError{"expired", "выберите существующий раздел для истёкшей подписки"}
 	case m.Main != "" && !ids[m.Main]:
 		return &FieldError{"main", "главное меню указывает на раздел, которого нет"}
 	case m.Welcome != "" && !ids[m.Welcome]:
@@ -211,7 +239,9 @@ func (a Action) valid(f string, screens map[string]bool, where string) error {
 		return &FieldError{f + ".to", fmt.Sprintf("%s: кнопка «%s» не знает, какой раздел открыть", where, a.Label)}
 	case a.Do == "screen" && screens != nil && !screens[a.To]:
 		return &FieldError{f + ".to", fmt.Sprintf("%s: кнопка «%s» открывает раздел, которого нет", where, a.Label)}
-	case a.Do == "url" && !tgate.SafeURL(a.URL):
+	case !slices.Contains([]string{"", "none", "active", "expired", "disabled"}, a.Status) || len(a.Tariffs) > 20:
+		return &FieldError{f, "проверьте статус и список тарифов кнопки"}
+	case a.Do == "url" && !ValidActionURL(a.URL):
 		return &FieldError{f + ".url", fmt.Sprintf("%s: у кнопки «%s» адрес должен начинаться с https:// или tg://", where, a.Label)}
 	case a.Icon != "" && !emojiID.MatchString(a.Icon):
 		return &FieldError{f + ".icon", fmt.Sprintf("%s: иконка кнопки «%s» — это номер своего эмодзи (только цифры)", where, a.Label)}
@@ -239,4 +269,45 @@ func cmpOr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func ValidActionURL(pattern string) bool {
+	return ActionURL(pattern, "https://sub.example/token", 1) != ""
+}
+
+// ActionURL preserves a standalone subscription URL and escapes nested links as values.
+func ActionURL(pattern, link string, chat int64) string {
+	if strings.Contains(pattern, "{link}") && (link == "" || !tgate.SafeURL(link)) {
+		return ""
+	}
+	if pattern == "{link}" {
+		return link
+	}
+	base, tail, found := strings.Cut(pattern, "://")
+	if !found {
+		return ""
+	}
+	end := strings.IndexAny(tail, "/?#")
+	if end < 0 {
+		end = len(tail)
+	}
+	if strings.ContainsAny(base+tail[:end], "{}") {
+		return ""
+	}
+	// Path segments and query parameters use different escaping. Expand each occurrence
+	// in its own component, including templates that use the same link more than once.
+	beforeFragment, fragment, hasFragment := strings.Cut(pattern, "#")
+	path, query, hasQuery := strings.Cut(beforeFragment, "?")
+	out := strings.ReplaceAll(path, "{link}", url.PathEscape(link))
+	if hasQuery {
+		out += "?" + strings.ReplaceAll(query, "{link}", url.QueryEscape(link))
+	}
+	if hasFragment {
+		out += "#" + strings.ReplaceAll(fragment, "{link}", url.QueryEscape(link))
+	}
+	out = strings.ReplaceAll(out, "{tg_id}", strconv.FormatInt(chat, 10))
+	if strings.ContainsAny(out, "{}\r\n\t ") || !tgate.SafeURL(out) {
+		return ""
+	}
+	return out
 }

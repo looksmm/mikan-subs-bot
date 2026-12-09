@@ -16,6 +16,7 @@ window.X = (() => {
   let onChange = () => {};
   let msg = { text: "", photo: "", rows: [] }; // the broadcast being written
   let audience = "all";
+  const openPanels = new Set(), openHooks = new Set();
   let openScreens = new Set(), openRules = new Set();
 
   const doing = (k) => (view.doings || []).find((d) => d.key === k);
@@ -74,10 +75,30 @@ window.X = (() => {
     for (const s of view.styles) style.append(el("option", { value: s, text: styleNames[s] || s }));
     style.value = b.style || "";
     const icon = el("input", { type: "text", inputmode: "numeric", spellcheck: "false", placeholder: "ID эмодзи", value: b.icon || "", "aria-label": "Иконка: ID своего эмодзи" });
+    const status = el("select", { "aria-label": "Условие по статусу" });
+    for (const [value, text] of [
+      ["", "Любой статус"],
+      ["none", "Без подписки"],
+      ["active", "Действующая"],
+      ["expired", "Истёкшая"],
+      ["disabled", "Отключена"],
+    ])
+      status.append(el("option", { value, text }));
+    status.value = b.status || "";
+    const tariff = el("select", { multiple: true, "aria-label": "Условие по тарифу" });
+    for (const name of new Set([...(view.tariffs || []), ...(b.tariffs || [])])) {
+      const o = el("option", { value: name, text: name });
+      o.selected = (b.tariffs || []).includes(name);
+      tariff.append(o);
+    }
+
     const hint = el("small", { class: "muted" });
-    const sync = () => {
+    const sync = (notify=true) => {
       b.label = label.value; b.do = what.value;
       const set = (k, v) => { if (v) b[k] = v; else delete b[k]; };
+      set("status", status.value);
+      const tariffs=[...tariff.selectedOptions].map(o=>o.value);
+      if (tariffs.length) b.tariffs=tariffs; else delete b.tariffs;
       set("style", style.value);
       set("icon", icon.value.trim());
       set("to", b.do === "screen" ? to.value : "");
@@ -88,20 +109,20 @@ window.X = (() => {
       hint.textContent = d ? d.hint + (d.sub ? " · только с подпиской" : "") : "";
       label.classList.toggle("invalid", !b.label.trim());
       to.classList.toggle("invalid", b.do === "screen" && !b.to);
-      url.classList.toggle("invalid", b.do === "url" && !/^(https|tg):\/\/\S+$/.test(b.url || ""));
+      url.classList.toggle("invalid", b.do === "url" && b.url !== "{link}" && !/^(https|tg):\/\/\S+$/.test(b.url || ""));
       icon.classList.toggle("invalid", !!b.icon && !/^\d{5,32}$/.test(b.icon));
-      changed();
+      if(notify) changed();
     };
     for (const n of [label, url, icon]) n.addEventListener("input", sync);
-    for (const n of [what, to, style]) n.addEventListener("change", sync);
+    for (const n of [what, to, style, status, tariff]) n.addEventListener("change", sync);
     to.addEventListener("focus", () => { const v = to.value; fillTo(); to.value = v; });
     const card = el("div", { class: "btn-edit" },
       el("div", { class: "btn-main" }, label, el("button", { type: "button", class: "small-btn x", title: "Убрать кнопку", text: "×", onclick: remove })),
-      what, to, url,
+      what, to, url, status, tariff.length ? el("label", {}, "Тарифы (пусто — все)", tariff) : null,
       el("div", { class: "btn-look" }, style, icon),
       hint);
     // Set the visibility without counting it as an edit.
-    const keep = onChange; onChange = () => {}; sync(); onChange = keep;
+    sync(false);
     return card;
   }
 
@@ -118,7 +139,7 @@ window.X = (() => {
 
   function preview(text, rows, photo, extra) {
     const bubble = el("div", { class: "tg-bubble" });
-    if (photo) bubble.append(el("div", { class: "tg-photo", text: "🖼 картинка" }));
+    if (photo) bubble.append(el("div", { class: "tg-photo", text: mediaNames[photo.kind] || "Фото" }));
     const body = el("div", { class: "tg-text" });
     body.innerHTML = mdPreview(text || "") || '<span class="muted">Текст не задан</span>';
     bubble.append(body);
@@ -144,23 +165,57 @@ window.X = (() => {
       ...list.flatMap((k, i) => [i ? ", " : "", el("span", { class: "code", text: "{" + k + "}" }), hints[k] ? " " + hints[k] : ""]));
   }
 
+  const mediaNames={photo:"Фото",video:"Видео",animation:"GIF",document:"Документ"};
+  function attachment(m) {
+    return m.media || (m.photo ? { kind: "photo", source: m.photo } : null);
+  }
+  function mediaEditor(m, changed) {
+    const current = attachment(m);
+    const kind = el("select", { "aria-label": "Тип вложения" }, el("option", { value: "", text: "Без вложения" }));
+    for (const [value, text] of Object.entries(mediaNames)) kind.append(el("option", { value, text }));
+    kind.value = current?.kind || "";
+    const source = el("input", {
+      type: "text",
+      "aria-label": "Источник вложения",
+      value: current?.source || "",
+      placeholder: "https://… или file_id Telegram",
+    });
+    source.hidden = !kind.value;
+    const sync = () => {
+      source.hidden = !kind.value;
+      delete m.photo;
+      if (kind.value) m.media = { kind: kind.value, source: source.value.trim() };
+      else delete m.media;
+      changed();
+    };
+    kind.onchange = sync;
+    source.oninput = sync;
+    return el(
+      "div",
+      { class: "field" },
+      el("label", { text: "Вложение" }),
+      kind,
+      source,
+      el("small", {
+        text: "Подпись до 1000 символов. Для документов любого формата используйте file_id этого бота.",
+      }),
+    );
+  }
+
   // messageEditor edits m (text, picture, buttons) with a preview and «Отправить себе».
   function messageEditor(m, changed, vars) {
     const text = el("textarea", { rows: "5", spellcheck: "false", placeholder: "Текст сообщения" });
     text.value = m.text || "";
-    const photo = el("input", { type: "text", spellcheck: "false", placeholder: "https://… адрес картинки (необязательно)", value: m.photo || "" });
     const pv = el("div", { class: "pv" });
     const count = el("small", { class: "muted" });
     const redraw = () => {
-      pv.replaceChildren(preview(m.text, m.rows || [], m.photo));
-      const n = (m.text || "").length, max = m.photo ? 1000 : 4000;
+      pv.replaceChildren(preview(m.text, m.rows || [], attachment(m)));
+      const n = (m.text || "").length, max = attachment(m) ? 1000 : 4000;
       count.textContent = n + " / " + max;
       count.classList.toggle("bad-text", n > max);
-      photo.classList.toggle("invalid", !!m.photo && !/^https:\/\/\S+$/.test(m.photo));
     };
     const edit = () => { redraw(); changed(); };
     text.addEventListener("input", () => { m.text = text.value; edit(); });
-    photo.addEventListener("input", () => { m.photo = photo.value.trim(); edit(); });
     m.rows = m.rows || [];
     const test = el("button", { type: "button", class: "small-btn", text: "Отправить себе" });
     const testState = el("small", { class: "muted" });
@@ -176,7 +231,7 @@ window.X = (() => {
     return el("div", { class: "msg-edit" },
       el("div", { class: "msg-fields" },
         el("div", { class: "field" }, el("label", { text: "Текст" }), text, el("div", { class: "row between wrap" }, varsHint(vars), count)),
-        el("div", { class: "field" }, el("label", { text: "Картинка" }), photo, el("small", { class: "muted", text: "Telegram загрузит её по адресу. С картинкой текст — до 1000 символов." })),
+        mediaEditor(m,edit),
         el("div", { class: "field" }, el("label", { text: "Кнопки" }), rowsEditor(m.rows, edit)),
         el("div", { class: "row wrap" }, test, testState)),
       el("div", { class: "msg-pv" }, el("div", { class: "muted small", text: "Как увидит подписчик" }), pv));
@@ -197,6 +252,56 @@ window.X = (() => {
     return s ? s.name || s.id : id;
   }
 
+  function renderPanelMenu() {
+    const box = $("panel-menu");
+    box.replaceChildren();
+    for (const original of view.panel_menu || []) {
+      const edit = menu.panel?.[original.id] || {};
+      const current = { ...original, ...edit };
+      const card = el("details", { class: "card" });
+      card.open = openPanels.has(original.id);
+      card.ontoggle = () => (card.open ? openPanels.add(original.id) : openPanels.delete(original.id));
+      const title = el("h3", { text: current.label });
+      const field = (key, caption) => {
+        const input =
+          key === "text" ? el("textarea", { rows: 4 }) : el("input", { type: key === "on" ? "checkbox" : "text" });
+        if (key === "on") input.checked = current.on;
+        else input.value = current[key] || "";
+        input.addEventListener("input", () => {
+          const value = key === "on" ? input.checked : input.value;
+          menu.panel ||= {};
+          const patch = (menu.panel[original.id] ||= {});
+          if (value === original[key]) delete patch[key];
+          else patch[key] = value;
+          if (!Object.keys(patch).length) delete menu.panel[original.id];
+          if (!Object.keys(menu.panel).length) delete menu.panel;
+          if (key === "label") title.textContent = value;
+          changed();
+        });
+        return el("label", { class: "field" }, caption, input);
+      };
+      card.append(el("summary", {}, title), field("label", "Надпись"), field("on", "Включена"));
+      if (original.action === "url") card.append(field("url", "Адрес ссылки"));
+      if (original.action === "page") card.append(field("text", "Текст страницы"));
+      card.append(
+        el("button", {
+          type: "button",
+          text: "Сбросить к значениям панели",
+          onclick: () => {
+            if (menu.panel) {
+              delete menu.panel[original.id];
+              if (!Object.keys(menu.panel).length) delete menu.panel;
+            }
+            renderPanelMenu();
+            changed();
+          },
+        }),
+      );
+      box.append(card);
+    }
+    if (!box.childElementCount) box.append(el("p", { class: "empty", text: "Нет доступных кнопок панели." }));
+  }
+
   function renderMenu() {
     $("menu-on").checked = !!menu.on;
     const fill = (sel, val, none) => {
@@ -205,6 +310,8 @@ window.X = (() => {
       for (const s of menu.screens) sel.append(el("option", { value: s.id, text: s.name || s.id }));
       sel.value = val || "";
     };
+    renderPanelMenu();
+    fill($("menu-expired"),menu.expired,"Использовать главное меню");
     fill($("menu-main"), menu.main, "— выберите раздел —");
     fill($("menu-welcome"), menu.welcome, "Стандартный экран mikan");
     $("menu-starter").hidden = menu.screens.length > 0;
@@ -212,11 +319,12 @@ window.X = (() => {
     box.replaceChildren();
     for (const s of menu.screens) box.append(screenCard(s));
     if (!menu.screens.length) box.append(el("p", { class: "empty", text: "Разделов пока нет. Начните с готового меню или добавьте раздел." }));
-    for (const id of ["menu-on", "menu-main", "menu-welcome", "screen-add", "menu-starter"]) $(id).disabled = false;
+    for (const id of ["menu-on", "menu-main", "menu-welcome", "menu-expired", "screen-add", "menu-starter"]) $(id).disabled = false;
   }
 
   function screenCard(s) {
     const roles = [];
+    if (s.id === menu.expired) roles.push("Истёкшая подписка");
     if (s.id === menu.main) roles.push("Главное меню");
     if (s.id === menu.welcome) roles.push("Первый экран");
     const det = el("details", { class: "card" });
@@ -232,8 +340,8 @@ window.X = (() => {
     back.checked = !!s.back;
     const pv = el("div", { class: "pv" });
     const redraw = () => {
-      const extra = s.back && s.id !== menu.main && s.id !== menu.welcome ? [[{ label: "⬅️ Назад", do: "menu" }]] : [];
-      pv.replaceChildren(preview(s.text || (s.id === menu.main ? "(шапка главного меню из панели)" : s.id === menu.welcome ? "(приветствие из панели)" : ""), s.rows, "", extra));
+      const extra = s.back && s.id !== menu.main && s.id !== menu.welcome && s.id!==menu.expired ? [[{ label: "⬅️ Назад", do: "menu" }]] : [];
+      pv.replaceChildren(preview(s.text || (s.id === menu.main ? "(шапка главного меню из панели)" : s.id === menu.welcome ? "(приветствие из панели)" : ""), s.rows, attachment(s), extra));
     };
     const edit = () => { redraw(); changed(); };
     name.addEventListener("input", () => { s.name = name.value; title.textContent = s.name || "Без названия"; changed(); });
@@ -246,6 +354,8 @@ window.X = (() => {
       const used = menu.screens.some((o) => o.rows.some((r) => r.some((b) => b.do === "screen" && b.to === s.id)));
       ask(del, "Удалить раздел?" + (used ? " На него ведут кнопки — они пропадут." : ""), () => {
         menu.screens = menu.screens.filter((x) => x !== s);
+        for(const sc of menu.screens) sc.rows=sc.rows.map(row=>row.filter(b=>b.do!=="screen" || b.to!==s.id)).filter(row=>row.length);
+        if(menu.expired===s.id) delete menu.expired;
         if (menu.main === s.id) menu.main = "";
         if (menu.welcome === s.id) menu.welcome = "";
         renderMenu(); changed();
@@ -255,7 +365,8 @@ window.X = (() => {
       el("div", { class: "msg-fields" },
         el("div", { class: "field" }, el("label", { text: "Название" }), name),
         el("div", { class: "field" }, el("label", { text: "Текст" }), text, varsHint()),
-        el("label", { class: "switch" }, back, el("span", { text: "Кнопка «Назад» внизу (кроме главного меню и первого экрана)" })),
+        mediaEditor(s,edit),
+        el("label", { class: "switch" }, back, el("span", { text: "Кнопка «Назад» внизу раздела (кроме стартовых экранов)" })),
         el("div", { class: "field" }, el("label", { text: "Кнопки" }), rowsEditor(s.rows, edit, { firstDo: "screen" })),
         el("div", { class: "row wrap" }, del)),
       el("div", { class: "msg-pv" }, el("div", { class: "muted small", text: "Как увидит подписчик" }), pv)));
@@ -300,7 +411,101 @@ window.X = (() => {
     return trigger === "before_end" ? "за " + t + " до конца" : trigger === "after_end" ? "через " + t + " после конца" : "через " + t;
   }
 
+  const hookNames = {
+    "payment.paid": "Оплата прошла",
+    "payment.refunded": "Возврат оплаты",
+    "user.created": "Создана подписка",
+    "user.granted": "Начислены дни или трафик",
+    "user.expiring": "Скоро закончится подписка",
+    "user.expired": "Подписка истекла",
+    "user.started": "Начался срок подписки",
+    "user.switched": "Вступил в силу следующий тариф",
+    "user.removed": "Удалена неактивная подписка",
+    "traffic.90": "Израсходовано 90% трафика",
+    "traffic.100": "Трафик исчерпан",
+    "trial.started": "Начался пробный период",
+    "trial.not_given": "Пробный период не выдан",
+    "device.bound": "Привязано устройство",
+    "device.unbound": "Отвязано устройство",
+    "node.down": "Узел недоступен",
+    "node.up": "Узел снова доступен",
+    "balance.topup": "Рассмотрена заявка на пополнение баланса",
+  };
+
+  function renderHooks() {
+    const box = $("hooks");
+    box.replaceChildren();
+    for (const type of view.hook_types || []) {
+      const rule = auto.hooks?.[type];
+      const card = el("details", { class: "card" });
+      const title = el("h3", {}, hookNames[type] || type, " ", el("small", {class: "muted", text: type}));
+      const summary = el("summary", {}, title, rule?.on ? "Включено" : "Выключено");
+      card.append(summary);
+      const enabled = el("input", { type: "checkbox" });
+      enabled.checked = !!rule?.on;
+      const chat = el("input", {
+        type: "text",
+        inputmode: "text",
+        placeholder: "ID чата или пусто для подписчика",
+        value: rule?.chat || "",
+      });
+      const draft = rule || { on: false, message: { text: "", rows: [] } };
+      const sync = () => {
+        draft.on = enabled.checked;
+        const id = chat.value.trim();
+        const valid = /^-?[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id));
+        if (id) draft.chat = valid ? Number(id) : id;
+        else delete draft.chat;
+        chat.classList.toggle("invalid", !!id && !valid);
+        (auto.hooks ||= {})[type] = draft;
+        summary.lastChild.textContent = enabled.checked ? "Включено" : "Выключено";
+        changed();
+      };
+      enabled.onchange = sync;
+      chat.oninput = sync;
+      card.append(
+        el("label", { class: "switch" }, enabled, "Отправлять сообщение"),
+        el("label", { class: "field" }, "Получатель", chat),
+      );
+      // Create the editor lazily so merely visiting the tab never creates a rule.
+      let mounted = false;
+      card.open = openHooks.has(type);
+      card.addEventListener("toggle", () => {
+        if (card.open) openHooks.add(type);
+        else openHooks.delete(type);
+        if (card.open && !mounted) {
+          mounted = true;
+          card.append(
+            messageEditor(draft.message, sync, "{event} {event_id} {user_id} {tg_id} {brand} {first_name}"),
+          );
+          card.append(
+            el("p", {
+              class: "hint",
+              text: "Поля события доступны как {data_имя}, например {data_tariff_name} и {data_currency}.",
+            }),
+          );
+          card.append(
+            el("button", {
+              type: "button",
+              text: "Удалить реакцию",
+              onclick: () => {
+                if (auto.hooks) {
+                  delete auto.hooks[type];
+                  if (!Object.keys(auto.hooks).length) delete auto.hooks;
+                }
+                renderHooks();
+                changed();
+              },
+            }),
+          );
+        }
+      });
+      box.append(card);
+    }
+  }
+
   function renderAuto() {
+    renderHooks();
     const bx = $("builtins");
     bx.replaceChildren();
     let group = "";
@@ -426,7 +631,7 @@ window.X = (() => {
       tariffBox.append(el("label", { class: "switch" }, c, el("span", { text: name })));
     }
     const tariffF = el("div", { class: "field" }, el("label", { text: "Только для тарифов (ничего не отмечено — для всех)" }),
-      tariffBox.childElementCount ? tariffBox : el("small", { class: "muted", text: "Тарифы появятся, когда бот прочитает подписчиков панели." }));
+      tariffBox.childElementCount ? tariffBox : el("small", { class: "muted", text: "Тарифы появятся после загрузки из панели." }));
     const panelWarn = el("div", { class: "check warn small" });
     const firstF = el("label", { class: "switch" }, first, el("span", { text: "Только после первой покупки подписки" }));
     const replF = el("label", { class: "switch" }, replace, el("span", { text: "Вместо уведомления панели (стандартное не придёт)" }));
@@ -452,15 +657,15 @@ window.X = (() => {
       daysF.hidden = r.trigger !== "expiring";
       firstF.hidden = r.trigger !== "paid";
       replF.hidden = !t.notice;
-      const missing = (view.missing || []).includes("users:all");
+      const missing = !view.subscribers_ready;
       needs.hidden = !(missing && (r.trigger === "no_sub" || r.trigger === "before_end" || r.trigger === "after_end" || (r.delay > 0 && (r.trigger === "expired" || r.trigger === "expiring"))));
-      needs.textContent = "Нужно право аддона «Все пользователи»: без него бот не узнает, оформил ли человек подписку или продлил ли её.";
+      needs.textContent = "Бот ещё загружает подписчиков. Если это сообщение остаётся, проверьте подключение SDK во вкладке «Вебхуки».";
       sum();
       changed();
     };
     dnum.addEventListener("input", sync);
     for (const n of [tsel, dunit, days, first, replace]) n.addEventListener("change", sync);
-    const keep = onChange; onChange = () => {}; sync(); onChange = keep;
+    sync(false);
     r.message = r.message || { text: "", rows: [] };
     const del = el("button", { type: "button", class: "small-btn danger", text: "Удалить" });
     del.addEventListener("click", () => ask(del, "Удалить автосообщение?", () => {
@@ -492,7 +697,7 @@ window.X = (() => {
       r.addEventListener("change", () => { audience = a.key; drawStart(); });
       box.append(el("label", { class: "aud" + (off ? " off" : "") }, r,
         el("span", {}, el("b", { text: a.name }), " ", el("span", { class: "muted", text: n == null ? "" : "· " + n })),
-        el("small", { class: "muted", text: off ? "нужно право «Все пользователи»" : a.hint })));
+        el("small", { class: "muted", text: off ? "идёт загрузка подписчиков, проверьте подключение SDK" : a.hint })));
     }
     const j = bc.job;
     const run = $("job");
@@ -585,7 +790,12 @@ window.X = (() => {
   const changed = () => onChange();
   // norm is a draft as the addon keeps it: an empty, zero or false field is no field (the addon
   // leaves those out), and the times of saving and of making a rule are the addon's.
-  const norm = (v) => JSON.stringify(v, (k, x) => (x === "" || x === null || x === false || x === 0 || k === "saved" || k === "created" ? undefined : x));
+  const norm = (v) => JSON.stringify(v, (key, value) => {
+    // False and empty field overrides are meaningful for an existing panel button.
+    if (key === "panel") return JSON.stringify(value);
+    if (value === "" || value === null || value === false || value === 0 || key === "saved" || key === "created") return undefined;
+    return value;
+  });
 
   function dirty() {
     return !!menu && (norm(menu) !== norm(menuSaved) || norm(auto) !== norm(autoSaved));
@@ -593,6 +803,8 @@ window.X = (() => {
 
   function take(v, first) {
     view = v;
+    $("hook-url").textContent=v.webhook_url || "/webhooks/mikan";
+    $("connection-state").textContent="Ключ SDK "+(v.sdk_ready?"сохранён":"не настроен")+". Секрет вебхука "+(v.hook_ready?"сохранён":"не настроен")+".";
     if (first || !dirty()) {
       menuSaved = clone(v.menu || { on: false, main: "", welcome: "", screens: [] });
       menu = clone(menuSaved);
@@ -603,7 +815,7 @@ window.X = (() => {
     }
     const miss = (v.missing || []).map((p) => ({ "users:all": "«Все пользователи»", kv: "«Хранилище»", events: "«События»", ui: "«Страницы»" })[p] || p);
     $("perms").hidden = !miss.length;
-    $("perms").textContent = miss.length ? "Аддону не хватает прав: " + miss.join(", ") + ". Дайте их в «Аддоны» → этот аддон → «Права»: без «Все пользователи» рассылка не делит получателей по подписке, а автосообщения не знают, купил ли человек." : "";
+    $("perms").textContent = miss.length ? "Аддону не хватает прав: " + miss.join(", ") + ". Проверьте раздел «Аддоны» → «Права»." : "";
     $("holder").hidden = v.holder !== false;
     const c = v.chats || {};
     $("chats-count").textContent = c.loaded ? "Бот знает " + c.total + " чатов" + (c.blocked ? ", из них " + c.blocked + " заблокировали бота" : "") + "." : "Список чатов загружается…";
@@ -645,6 +857,7 @@ window.X = (() => {
 
   $("menu-on").addEventListener("change", () => { menu.on = $("menu-on").checked; changed(); });
   $("menu-main").addEventListener("change", () => { menu.main = $("menu-main").value; renderMenu(); changed(); });
+  $("menu-expired").addEventListener("change",()=>{menu.expired=$("menu-expired").value;renderMenu();changed()});
   $("menu-welcome").addEventListener("change", () => { menu.welcome = $("menu-welcome").value; renderMenu(); changed(); });
   $("screen-add").addEventListener("click", () => {
     const s = { id: newID(), name: "Новый раздел", text: "", back: true, rows: [] };
@@ -653,9 +866,26 @@ window.X = (() => {
   $("menu-starter").addEventListener("click", () => {
     const st = starter();
     menu.screens = st.screens; menu.main = st.main; menu.welcome = st.welcome;
+    delete menu.expired;
     openScreens = new Set(["main"]);
     renderMenu(); changed();
   });
+  $("connect-save").addEventListener("click", async () => {
+    const btn = $("connect-save");
+    btn.disabled = true;
+    const r = await rpc(
+      "PUT",
+      "/integration",
+      { base: $("sdk-base").value.trim(), key: $("sdk-key").value.trim(), secret: $("hook-secret").value.trim() },
+      45000,
+    );
+    btn.disabled = false;
+    $("connect-result").textContent = r.status === 200 ? "Подключение сохранено" : failText(r);
+    if (r.status === 200) {
+      for (const id of ["sdk-base", "sdk-key", "hook-secret"]) $(id).value = "";
+    }
+  });
+
   $("rule-add").addEventListener("click", () => {
     const r = { id: newID(), name: "Новое автосообщение", on: false, trigger: "start", delay: 60, message: { text: "", rows: [] } };
     auto.rules.push(r); openRules.add(r.id); renderAuto(); changed();

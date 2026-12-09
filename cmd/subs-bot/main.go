@@ -4,7 +4,7 @@
 // through what the host hands it:
 //
 //	MIKAN_PANEL_URL, MIKAN_PANEL_TOKEN  the Panel API: the bot's data (POST /bot/{method})
-//	                                     and the feed of events (payment messages, notices)
+//	SUBS_SDK_SOCKET                      local bridge to the public SDK
 //	MIKAN_BOT_API_URL, MIKAN_BOT_TOKEN  the Bot API proxy: the updates and the sends; the
 //	                                     panel keeps the real token and the payments
 //
@@ -40,6 +40,10 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if os.Getenv("SUBS_SDK_SOCKET") == "" {
+		log.Error("start the bot with npm start so the SDK is available")
+		os.Exit(2)
+	}
 	log.Info("subs-bot starting", "version", version)
 	page := pageOfEnv()
 	run := func(ctx context.Context, ac access) {
@@ -64,19 +68,19 @@ func main() {
 
 // addon is the bot's screens on the panel's data and the Bot API proxy.
 type addon struct {
-	log         *slog.Logger
-	client      *tgate.Client
-	out         *tgate.Outbox
-	bot         *tgbot.Bot
-	backend     *tgbot.Remote
-	running     sync.WaitGroup
-	updatesWait time.Duration
+	log     *slog.Logger
+	client  *tgate.Client
+	out     *tgate.Outbox
+	bot     *tgbot.Bot
+	backend *tgbot.Remote
+	running sync.WaitGroup
+	ready   func(context.Context) error
 	// plus: what else runs beside the bot (plus.go): the settings, the addon's page.
 	extra []func(ctx context.Context)
 }
 
 func newAddon(panelURL, panelToken, botURL, botToken string, log *slog.Logger) *addon {
-	a := &addon{log: log, updatesWait: 25 * time.Second}
+	a := &addon{log: log}
 	a.client = tgate.NewClient(botURL, botToken, nil)
 	a.out = tgate.NewOutbox(a.client, tgate.DefaultLimits, time.Now, func(int64) {},
 		func(err error) { log.Warn("send", "err", err) })
@@ -93,7 +97,6 @@ func (a *addon) Run(ctx context.Context) {
 	}
 	a.running.Go(func() { a.out.Run(ctx) })
 	a.running.Go(func() { a.setUp(ctx) })
-	a.running.Go(func() { a.events(ctx) })
 	a.updates(ctx)
 }
 
@@ -101,7 +104,11 @@ func (a *addon) Run(ctx context.Context) {
 // gateway may not reach Telegram yet when the addon starts.
 func (a *addon) setUp(ctx context.Context) {
 	backoff := time.Second
-	for {
+	for ctx.Err() == nil {
+		if a.ready != nil && a.ready(ctx) != nil {
+			sleep(ctx, 3*time.Second)
+			continue
+		}
 		err := a.bot.Started(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
@@ -119,6 +126,10 @@ func (a *addon) updates(ctx context.Context) {
 	backoff := time.Second
 	refused := false // plus: the panel gave the bot to another addon
 	for ctx.Err() == nil {
+		if a.ready != nil && a.ready(ctx) != nil {
+			sleep(ctx, 3*time.Second)
+			continue
+		}
 		ups, err := a.client.Updates(ctx, offset)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -155,46 +166,6 @@ func (a *addon) updates(ctx context.Context) {
 	}
 }
 
-// events reads the feed of the events the bot acts on, and acknowledges what it handled.
-func (a *addon) events(ctx context.Context) {
-	backoff := time.Second
-	for ctx.Err() == nil {
-		evs, err := a.backend.Events(ctx, a.updatesWait, tgbot.EventTypes)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			a.log.Warn("events", "err", err)
-			sleep(ctx, backoff)
-			backoff = min(2*backoff, time.Minute)
-			continue
-		}
-		backoff = time.Second
-		for _, e := range evs {
-			if err := a.bot.HandleEvent(ctx, e); err != nil {
-				// plus: the notices go to every bot addon, and only the one holding the bot
-				// may read the subscriptions: the one that does tells them. Left
-				// unacknowledged they would all go out late once the bot is this one's.
-				if !a.holdsBot(ctx) {
-					if err := a.backend.Ack(ctx, e.ID); err != nil {
-						a.log.Warn("ack", "id", e.ID, "err", err)
-						break
-					}
-					continue
-				}
-				// Not acknowledged: it comes again with the next pull.
-				a.log.Warn("event", "id", e.ID, "type", e.Type, "err", err)
-				sleep(ctx, 5*time.Second)
-				break
-			}
-			if err := a.backend.Ack(ctx, e.ID); err != nil {
-				a.log.Warn("ack", "id", e.ID, "err", err)
-				break
-			}
-		}
-	}
-}
-
 func sleep(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -209,10 +180,4 @@ func sleep(ctx context.Context, d time.Duration) {
 func notHolder(err error) bool {
 	var ae *tgate.APIError
 	return errors.As(err, &ae) && ae.Code == 401
-}
-
-// holdsBot asks the Bot API proxy whether the bot is this addon's.
-func (a *addon) holdsBot(ctx context.Context) bool {
-	_, err := a.client.Me(ctx)
-	return !notHolder(err)
 }

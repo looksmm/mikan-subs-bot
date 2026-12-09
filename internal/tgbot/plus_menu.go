@@ -20,3 +20,14 @@ func (b *Bot) MenuButtons(ctx context.Context) []plus.Button {
 	}
 	return out
 }
+
+func (b *Bot) PanelMenu(ctx context.Context) []MenuButton {
+	if r, ok := b.d.Backend.(*Remote); ok {
+		cfg, err := r.ReadConfig(ctx)
+		if err != nil {
+			return nil
+		}
+		return cfg.Buttons
+	}
+	return b.d.Backend.Config(ctx).Buttons
+}

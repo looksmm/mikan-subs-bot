@@ -49,7 +49,37 @@ func New(d Deps) *Bot {
 	return &Bot{d: d, transfers: map[int64]transfer{}, refused: map[string]time.Time{}}
 }
 
-func (b *Bot) config(ctx context.Context) Config { return b.d.Backend.Config(ctx) }
+func (b *Bot) config(ctx context.Context) Config {
+	cfg := b.d.Backend.Config(ctx)
+	if b.x == nil || b.x.e.Menu == nil {
+		return cfg
+	}
+	edits := b.x.e.Menu.Get().Panel
+	if len(edits) == 0 {
+		return cfg
+	}
+	cfg.Buttons = append([]MenuButton(nil), cfg.Buttons...)
+	for i := range cfg.Buttons {
+		btn := &cfg.Buttons[i]
+		e, ok := edits[btn.ID]
+		if !ok {
+			continue
+		}
+		if e.Label != nil {
+			btn.Label = *e.Label
+		}
+		if e.On != nil {
+			btn.On = *e.On
+		}
+		if btn.Action == "url" && e.URL != nil {
+			btn.URL = *e.URL
+		}
+		if btn.Action == "page" && e.Text != nil {
+			btn.Text = *e.Text
+		}
+	}
+	return cfg
+}
 
 // Started sets up what the chats show: the command menu and the Mini App's button beside
 // the input field, in the bot's language. An error means some of it is not set: the caller
@@ -123,8 +153,12 @@ func (b *Bot) freshMenu(chat int64, notice string) {
 }
 
 func (b *Bot) sendMenu(ctx context.Context, c *tgate.Client, chat int64, notice string) error {
-	text, kb := b.screen(ctx, b.config(ctx), chat, "m", notice)
-	sent, err := c.Send(ctx, chat, text, kb, false)
+	page := b.screen(ctx, b.config(ctx), chat, "m", notice)
+	return b.replaceMenu(ctx, c, chat, page)
+}
+
+func (b *Bot) replaceMenu(ctx context.Context, c *tgate.Client, chat int64, page menuPage) error {
+	sent, err := page.send(ctx, c, chat)
 	if err != nil {
 		return err
 	}
@@ -167,14 +201,17 @@ func (b *Bot) onPress(ctx context.Context, q *tgate.CallbackQuery) {
 	// What a tap changes happens now, only its screen may wait.
 	data, notice := b.act(ctx, chat, q.Data)
 	b.d.Outbox.Press(chat, "edit:"+strconv.FormatInt(chat, 10)+":"+strconv.FormatInt(msg, 10), func(ctx context.Context, c *tgate.Client) error {
-		text, kb := b.screen(ctx, b.config(ctx), chat, data, notice)
-		if err := c.Edit(ctx, chat, msg, text, kb); err != nil {
+		page := b.screen(ctx, b.config(ctx), chat, data, notice)
+		if page.media != nil || page.qr != "" || q.Message.Text == "" {
+			return b.replaceMenu(ctx, c, chat, page)
+		}
+		if err := c.Edit(ctx, chat, msg, page.text, page.kb); err != nil {
 			var ae *tgate.APIError
 			if errors.As(err, &ae) && ae.Code == 429 {
 				return err
 			}
-			// Too old to edit, or gone: a new menu instead.
-			return b.sendMenu(ctx, c, chat, notice)
+			// The old message is gone. Keep the requested destination.
+			return b.replaceMenu(ctx, c, chat, page)
 		}
 		_ = b.d.Backend.SetMenu(ctx, chat, msg)
 		return nil

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"html"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"subsbot/internal/db"
 	"subsbot/internal/plus"
@@ -70,7 +72,22 @@ type subsOf struct {
 	ok   bool
 	// n is how many subscriptions the account has, when list is not read (a message of the
 	// admin's: the panel's list of subscribers tells it).
-	n int
+	n      int
+	link   string
+	tariff string
+}
+
+func (s subsOf) status(now time.Time) string {
+	if !s.ok {
+		return "none"
+	}
+	if s.u.Status == "disabled" {
+		return "disabled"
+	}
+	if s.u.Status == "expired" || s.u.ExpiresAt.Valid && s.u.ExpiresAt.Int64 <= now.Unix() {
+		return "expired"
+	}
+	return "active"
 }
 
 func (s subsOf) count() int { return max(len(s.list), s.n) }
@@ -78,9 +95,9 @@ func (s subsOf) count() int { return max(len(s.list), s.n) }
 // treeFor draws the screen of the admin's menu a press asks for: k:<id>, or the main menu
 // (m). shown is false when the tree has nothing for it: mikan's screen goes. A screen of the
 // tree opens by its button even while the menu is off: a broadcast may point at it.
-func (b *Bot) treeFor(ctx context.Context, cfg Config, w *words, chat int64, cmd, arg, notice string, s subsOf) (string, *tgate.Keyboard, bool) {
+func (b *Bot) treeFor(ctx context.Context, cfg Config, w *words, chat int64, cmd, arg, notice string, s subsOf) (menuPage, bool) {
 	if b.x == nil || b.x.e.Menu == nil {
-		return "", nil, false
+		return menuPage{}, false
 	}
 	m := b.x.e.Menu.Get()
 	if cmd == treeCode {
@@ -91,50 +108,56 @@ func (b *Bot) treeFor(ctx context.Context, cfg Config, w *words, chat int64, cmd
 		cmd = "m" // gone since: the main menu
 	}
 	if cmd != "m" && cmd != "" || !m.Active() {
-		return "", nil, false
+		return menuPage{}, false
 	}
 	root := m.Main
 	if !s.ok {
 		root = m.Welcome
+	} else if m.Expired != "" && s.status(b.d.Now()) == "expired" {
+		root = m.Expired
 	}
 	if sc, ok := m.Screen(root); ok {
 		return b.drawTree(ctx, cfg, w, chat, m, sc, "", notice, s)
 	}
-	return "", nil, false
+	return menuPage{}, false
 }
 
 // drawTree draws one screen of the tree.
-func (b *Bot) drawTree(ctx context.Context, cfg Config, w *words, chat int64, m *plus.Menu, sc plus.Screen, from, notice string, s subsOf) (string, *tgate.Keyboard, bool) {
+func (b *Bot) drawTree(ctx context.Context, cfg Config, w *words, chat int64, m *plus.Menu, sc plus.Screen, from, notice string, s subsOf) (menuPage, bool) {
 	vars := b.chatVars(ctx, w, chat, s)
 	text := sc.Text
 	switch {
-	case text == "" && sc.ID == m.Main && s.ok:
+	case text == "" && sc.Media == nil && sc.ID == m.Main && s.ok:
 		text = pick(cfg.Texts.Main, w.main)
-	case text == "" && sc.ID == m.Welcome:
+	case text == "" && sc.Media == nil && sc.ID == m.Welcome:
 		text = pick(cfg.Texts.Welcome, w.welcome)
-	case text == "":
+	case text == "" && sc.Media == nil:
 		text = "{brand}"
 	}
 	out := render(text, vars)
 	if notice != "" {
 		out = html.EscapeString(notice) + "\n\n" + out
 	}
+	s.link = vars["link"]
+	if needsTariff(sc.Rows) {
+		s.tariff = b.tariffName(ctx, s.u.TariffID.Int64, s.u.TariffID.Valid)
+	}
 	rows := b.actionRows(ctx, cfg, w, chat, sc.Rows, sc.ID, false, "", s)
-	root := sc.ID == m.Main || sc.ID == m.Welcome
-	if sc.ID == m.Main && s.ok && s.count() > 1 && !hasDoing(sc.Rows, "subs") {
+	root := sc.ID == m.Main || sc.ID == m.Welcome || sc.ID == m.Expired
+	if (sc.ID == m.Main || sc.ID == m.Expired) && s.ok && s.count() > 1 && !hasDoing(sc.Rows, "subs") {
 		rows = append(rows, []tgate.Button{{Text: subsLabel(w, s.count()), CallbackData: "w"}})
 	}
 	if sc.Back && !root {
 		back := "m"
-		if _, ok := m.Screen(from); ok && from != sc.ID && from != m.Main && from != m.Welcome {
+		if _, ok := m.Screen(from); ok && from != sc.ID && from != m.Main && from != m.Welcome && from != m.Expired {
 			back = treeCode + ":" + from
 		}
 		rows = append(rows, []tgate.Button{{Text: w.back, CallbackData: back}})
 	}
 	if len(rows) == 0 {
-		return out, nil, true
+		return menuPage{text: out, media: sc.Media}, true
 	}
-	return out, &tgate.Keyboard{InlineKeyboard: rows}, true
+	return menuPage{text: out, media: sc.Media, kb: &tgate.Keyboard{InlineKeyboard: rows}}, true
 }
 
 func hasDoing(rows [][]plus.Action, do string) bool {
@@ -159,6 +182,7 @@ func (b *Bot) chatVars(ctx context.Context, w *words, chat int64, s subsOf) map[
 	} else {
 		vars = map[string]string{"brand": b.brand(ctx)}
 	}
+	vars["tg_id"] = strconv.FormatInt(chat, 10)
 	vars["first_name"] = b.firstName(chat)
 	return vars
 }
@@ -199,6 +223,9 @@ func (b *Bot) actionRows(ctx context.Context, cfg Config, w *words, chat int64, 
 // says it when the button is pressed.
 func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64, a plus.Action, cur string, fresh bool, tag string, s subsOf) (tgate.Button, bool) {
 	btn := tgate.Button{Text: a.Label, Icon: a.Icon, Style: a.Style}
+	if a.Status != "" && a.Status != s.status(b.d.Now()) || len(a.Tariffs) > 0 && !slices.Contains(a.Tariffs, s.tariff) {
+		return btn, false
+	}
 	code := ""
 	switch a.Do {
 	case "screen":
@@ -274,11 +301,22 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 		}
 		btn.WebApp = &tgate.WebApp{URL: u}
 		return btn, true
-	case "url":
-		if !tgate.SafeURL(a.URL) {
+	case "copy":
+		if !s.ok || !canCopy(s.link) {
 			return btn, false
 		}
-		btn.URL = a.URL
+		btn.CopyText = &tgate.CopyText{Text: s.link}
+		return btn, true
+	case "qr":
+		if !s.ok || !canQR(s.link) {
+			return btn, false
+		}
+		code = "qr"
+	case "url":
+		btn.URL = plus.ActionURL(a.URL, s.link, chat)
+		if btn.URL == "" {
+			return btn, false
+		}
 		return btn, true
 	default:
 		return btn, false
@@ -300,16 +338,7 @@ func (b *Bot) onFresh(ctx context.Context, q *tgate.CallbackQuery, data string) 
 	b.answer(ctx, q.ID)
 	screen, notice := b.act(ctx, chat, data)
 	b.d.Outbox.Reply(chat, "menu:"+strconv.FormatInt(chat, 10), 1, func(ctx context.Context, c *tgate.Client) error {
-		text, kb := b.screen(ctx, b.config(ctx), chat, screen, notice)
-		sent, err := c.Send(ctx, chat, text, kb, false)
-		if err != nil {
-			return err
-		}
-		if old, err := b.d.Backend.Chat(ctx, chat); err == nil && old.MenuMsgID != 0 && old.MenuMsgID != sent.MessageID {
-			b.tidy(chat, old.MenuMsgID)
-		}
-		_ = b.d.Backend.SetMenu(ctx, chat, sent.MessageID)
-		return nil
+		return b.replaceMenu(ctx, c, chat, b.screen(ctx, b.config(ctx), chat, screen, notice))
 	})
 }
 
@@ -396,4 +425,17 @@ func (b *Bot) onTagged(ctx context.Context, q *tgate.CallbackQuery, rest string)
 		b.x.e.Stats.Pressed(tag)
 	}
 	b.onFresh(ctx, q, data)
+}
+
+func canCopy(link string) bool { return tgate.SafeURL(link) && utf8.RuneCountInString(link) <= 256 }
+func canQR(link string) bool   { return tgate.SafeURL(link) && len(link) <= 2953 }
+func needsTariff(rows [][]plus.Action) bool {
+	for _, row := range rows {
+		for _, a := range row {
+			if len(a.Tariffs) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }

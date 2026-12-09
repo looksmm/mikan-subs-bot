@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,24 @@ func goodMenu() plus.Menu {
 			{act("🎁 Попробовать", "trial", ""), act("💳 Купить", "buy", "")},
 		}},
 	}}
+}
+
+func TestActionURLPersonalization(t *testing.T) {
+	link := "https://sub.example/token?a=x&b=%2F#profile"
+	template := "https://client.example/{link}?src={link}&id={tg_id}"
+	expanded := plus.ActionURL(template, link, 123)
+	u, err := url.Parse(expanded)
+	if err != nil || u.Host != "client.example" || u.Path != "/"+link || u.Query().Get("src") != link || u.Query().Get("id") != "123" {
+		t.Fatalf("expanded URL: %q, %v", expanded, err)
+	}
+	if plus.ActionURL("{link}", link, 1) != link || plus.ActionURL("https://client.example/?id={tg_id}", "", 123) != "https://client.example/?id=123" {
+		t.Fatal("standalone link or Telegram ID")
+	}
+	for _, invalid := range []string{"https://{tg_id}/", "http://client.example/", "https://client.example/{unknown}", template} {
+		if got := plus.ActionURL(invalid, "", 123); got != "" {
+			t.Errorf("%s unexpectedly became %s", invalid, got)
+		}
+	}
 }
 
 func TestMenuValid(t *testing.T) {

@@ -21,7 +21,7 @@ import (
 // confirm a new link, rn:<user> issue it (reissue.go).
 
 // screen renders what the chat sees for a press: text (HTML) and buttons.
-func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice string) (string, *tgate.Keyboard) {
+func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice string) menuPage {
 	w := wordsFor(cfg.Lang)
 	cmd, arg, _ := strings.Cut(data, ":")
 	// The channel stands in front of every screen but paying (ungated). Asked here, as the
@@ -29,53 +29,53 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	switch {
 	case cmd == "gc":
 		if !b.passes(ctx, cfg, chat, true) {
-			return b.gateScreen(ctx, cfg, w, w.channelNotYet)
+			return textPage(b.gateScreen(ctx, cfg, w, w.channelNotYet))
 		}
 		cmd = "m"
 	case !ungated[cmd] && !b.passes(ctx, cfg, chat, false):
-		return b.gateScreen(ctx, cfg, w, notice)
+		return textPage(b.gateScreen(ctx, cfg, w, notice))
 	}
 	// plus: «О сервисе», with or without a subscription.
 	if cmd == aboutCode {
 		if text, kb, ok := b.aboutScreen(ctx, cfg, w, notice); ok {
-			return text, kb
+			return textPage(text, kb)
 		}
 	}
 	list, u, ok := b.subs(ctx, chat)
 	// plus: the admin's own menu, where it has a screen for the press.
-	if text, kb, shown := b.treeFor(ctx, cfg, w, chat, cmd, arg, notice, subsOf{list: list, u: u, ok: ok}); shown {
-		return text, kb
+	if page, shown := b.treeFor(ctx, cfg, w, chat, cmd, arg, notice, subsOf{list: list, u: u, ok: ok}); shown {
+		return page
 	}
 	// Buying a new subscription works with or without one.
 	if b.canBuyNew(ctx) {
 		home := []tgate.Button{{Text: w.back, CallbackData: "m"}}
 		switch cmd {
 		case "b":
-			return b.shopList(ctx, w, w.buyTitle, "tn", notice, home)
+			return textPage(b.shopList(ctx, w, w.buyTitle, "tn", notice, home))
 		case "tn":
-			return b.shopTariff(ctx, w, arg, "tn", "pn", shopBack(w, "tn", arg, "b"))
+			return textPage(b.shopTariff(ctx, w, arg, "tn", "pn", shopBack(w, "tn", arg, "b")))
 		case "pn":
 			id, _, _ := strings.Cut(arg, ":")
-			return b.shopInvoice(ctx, w, chat, 0, arg, []tgate.Button{{Text: w.back, CallbackData: "tn:" + id}})
+			return textPage(b.shopInvoice(ctx, w, chat, 0, arg, []tgate.Button{{Text: w.back, CallbackData: "tn:" + id}}))
 		}
 	}
 	switch cmd {
 	case "tr":
-		return b.takeTrial(ctx, w, chat)
+		return textPage(b.takeTrial(ctx, w, chat))
 	case "tp":
-		return b.trialInvoice(ctx, w, chat, arg)
+		return textPage(b.trialInvoice(ctx, w, chat, arg))
 	case "fp":
-		return b.takeFree(ctx, cfg, w, chat)
+		return textPage(b.takeFree(ctx, cfg, w, chat))
 	}
 	if !ok {
 		// plus: the admin's pages open for those without a subscription too.
 		if text, kb, shown := b.welcomePage(ctx, cfg, w, cmd, arg, notice); shown {
-			return text, kb
+			return textPage(text, kb)
 		}
-		if text, kb, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
-			return text, kb // plus: the admin's first screen
+		if page, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
+			return page // plus: the admin's first screen
 		}
-		return b.welcome(ctx, cfg, w, chat, notice)
+		return textPage(b.welcome(ctx, cfg, w, chat, notice))
 	}
 	now := b.d.Now()
 	vars := b.vars(ctx, w, u, now)
@@ -88,10 +88,10 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	}
 	switch cmd {
 	case "t":
-		return b.shopTariff(ctx, w, arg, "t", "py", shopBack(w, "t", arg, "r"))
+		return textPage(b.shopTariff(ctx, w, arg, "t", "py", shopBack(w, "t", arg, "r")))
 	case "py":
 		id, _, _ := strings.Cut(arg, ":")
-		return b.shopInvoice(ctx, w, chat, u.ID, arg, []tgate.Button{{Text: w.back, CallbackData: "t:" + id}})
+		return textPage(b.shopInvoice(ctx, w, chat, u.ID, arg, []tgate.Button{{Text: w.back, CallbackData: "t:" + id}}))
 	case "s":
 		lines := []string{"<b>" + html.EscapeString(fmt.Sprintf(w.subTitle, u.Name)) + "</b>", html.EscapeString(vars["state"]), "",
 			"📅 " + html.EscapeString(vars["term"]), "📦 " + html.EscapeString(vars["traffic"])}
@@ -118,34 +118,49 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			rows = append(rows, []tgate.Button{*newLink})
 		}
 		rows = append(rows, []tgate.Button{{Text: w.removeSub, CallbackData: "rm"}})
-		return withNotice(strings.Join(lines, "\n")), &tgate.Keyboard{InlineKeyboard: append(rows, back)}
+		return textPage(withNotice(strings.Join(lines, "\n")), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "rm":
 		// The id goes with the button: a tap after switching subscriptions removes the
 		// one that was asked about, not the one shown now.
-		return withNotice(html.EscapeString(fmt.Sprintf(w.confirmRemove, u.Name))), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{
-			{{Text: w.yesRemove, CallbackData: "rd:" + strconv.FormatInt(u.ID, 10)}, {Text: w.cancel, CallbackData: "s"}}}}
+		return textPage(withNotice(html.EscapeString(fmt.Sprintf(w.confirmRemove, u.Name))), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{
+			{{Text: w.yesRemove, CallbackData: "rd:" + strconv.FormatInt(u.ID, 10)}, {Text: w.cancel, CallbackData: "s"}}}})
 	case "rl":
 		text, kb, ok := b.reissueConfirm(ctx, w, u)
 		if !ok {
 			// Stale button: the subscription screen says why there is none now.
 			return b.screen(ctx, cfg, chat, "s", text)
 		}
-		return withNotice(text), kb
+		return textPage(withNotice(text), kb)
 	case "x", "xk", "xp":
-		return b.trafficShop(ctx, w, chat, u, cmd, arg, notice)
+		return textPage(b.trafficShop(ctx, w, chat, u, cmd, arg, notice))
 	case "d", "dc":
 		id, _ := strconv.ParseInt(arg, 10, 64)
-		return b.devices(ctx, w, u, cmd, id, notice, now)
+		return textPage(b.devices(ctx, w, u, cmd, id, notice, now))
+	case "qr":
+		if canQR(vars["link"]) {
+			return menuPage{qr: vars["link"], kb: &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "c"}}}}}
+		}
+		fallthrough
 	case "c":
 		text := "<b>" + w.connectTitle + "</b>\n\n" + fmt.Sprintf(w.connectText, html.EscapeString(b.subURL(ctx, u)))
 		if t, ok := b.connectText(ctx, u); ok { // plus: the admin's template
 			text = t
 		}
 		rows := [][]tgate.Button{}
+		copyLabel, qrLabel := "Скопировать ссылку", "QR-код"
+		if cfg.Lang == "en" {
+			copyLabel, qrLabel = "Copy link", "QR code"
+		}
+		if canCopy(vars["link"]) {
+			rows = append(rows, []tgate.Button{{Text: copyLabel, CopyText: &tgate.CopyText{Text: vars["link"]}}})
+		}
+		if canQR(vars["link"]) {
+			rows = append(rows, []tgate.Button{{Text: qrLabel, CallbackData: "qr"}})
+		}
 		if btn, ok := b.pageButton(ctx, cfg, w, w.openPage); ok {
 			rows = append(rows, []tgate.Button{btn})
 		}
-		return withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)}
+		return textPage(withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "r":
 		if offers, _ := b.offers(ctx); len(offers) > 0 {
 			text, kb := b.shopList(ctx, w, fmt.Sprintf(w.renewTitle, u.Name), "t", notice, nil)
@@ -153,17 +168,17 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 				kb.InlineKeyboard = append(kb.InlineKeyboard, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 			}
 			kb.InlineKeyboard = append(kb.InlineKeyboard, back)
-			return text, kb
+			return textPage(text, kb)
 		}
 		rows := [][]tgate.Button{}
 		if sup := b.supportURL(ctx); sup != "" {
 			rows = append(rows, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 		}
-		return withNotice(render(pick(cfg.Texts.Renew, w.renew), vars)), &tgate.Keyboard{InlineKeyboard: append(rows, back)}
+		return textPage(withNotice(render(pick(cfg.Texts.Renew, w.renew), vars)), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "p":
 		for _, btn := range cfg.Buttons {
 			if btn.Action == "page" && btn.ID == arg {
-				return withNotice(render(btn.Text, vars)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
+				return textPage(withNotice(render(btn.Text, vars)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}})
 			}
 		}
 	case "w":
@@ -175,12 +190,12 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			}
 			rows = append(rows, []tgate.Button{{Text: mark + s.Name, CallbackData: "u:" + strconv.FormatInt(s.ID, 10)}})
 		}
-		return w.switchTitle, &tgate.Keyboard{InlineKeyboard: append(rows, back)}
+		return textPage(w.switchTitle, &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	}
-	if text, kb, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
-		return text, kb // plus: the admin's main menu
+	if page, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
+		return page // plus: the admin's main menu
 	}
-	return withNotice(render(pick(cfg.Texts.Main, w.main), vars)), b.menu(ctx, cfg, w, chat, len(list))
+	return textPage(withNotice(render(pick(cfg.Texts.Main, w.main), vars)), b.menu(ctx, cfg, w, chat, len(list)))
 }
 
 func (b *Bot) welcome(ctx context.Context, cfg Config, w *words, chat int64, notice string) (string, *tgate.Keyboard) {

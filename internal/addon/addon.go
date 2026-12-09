@@ -24,7 +24,9 @@ import (
 	"sync"
 	"time"
 
+	"subsbot/internal/integration"
 	"subsbot/internal/plus"
+	"subsbot/internal/tgbot"
 )
 
 //go:embed ui
@@ -32,12 +34,16 @@ var uiFiles embed.FS
 
 // Deps is what the page shows and changes.
 type Deps struct {
-	ID      string // the addon's id in the host's state
-	State   string // the host's state file: the token the panel calls with
-	Token   string // or that token as the environment gives it (a container)
-	Version string
-	Set     *plus.Store
-	Log     *slog.Logger
+	WebhookURL string
+	Connection *integration.Connection
+	Webhook    http.Handler
+	PanelMenu  func(context.Context) []tgbot.MenuButton
+	ID         string // the addon's id in the host's state
+	State      string // the host's state file: the token the panel calls with
+	Token      string // or that token as the environment gives it (a container)
+	Version    string
+	Set        *plus.Store
+	Log        *slog.Logger
 	// MenuButtons are the admin's own menu buttons in the panel (links and pages), to dress
 	// as well.
 	MenuButtons func(ctx context.Context) []plus.Button
@@ -82,6 +88,8 @@ func Serve(ctx context.Context, listen string, d Deps) error {
 	if err != nil {
 		return err
 	}
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	d.WebhookURL = "http://" + net.JoinHostPort("127.0.0.1", port) + "/webhooks/mikan"
 	srv := &http.Server{Handler: Handler(d), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -114,8 +122,8 @@ func Handler(d Deps) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"id": d.ID, "protocol": 2, "version": d.Version, "kind": "bot", "mode": "http",
 			"name": name, "description": map[string]string{
-				"ru": "Бот подписчиков mikan со своим меню: разделы и кнопки по вашему дереву, рассылка всем, кто запускал бота, автосообщения с кнопками, иконки и цветные кнопки, свои тексты.",
-				"en": "mikan's subscribers' bot with a menu of your own: screens and buttons as your tree, broadcasts to everyone who started the bot, automatic messages with buttons, icons and coloured buttons, your own texts.",
+				"ru": "Меню по статусу и тарифу подписчика, рассылки с вложениями и уведомления по вебхукам mikan. Подписку можно скопировать кнопкой или подключить по QR-коду.",
+				"en": "Telegram subscriber menus by status and tariff, broadcasts with attachments, and notifications triggered by mikan webhooks. Subscribers can copy their link or connect a device by QR code.",
 			},
 			"ui": map[string]any{"entry": "/ui/index.html", "title": name},
 		})
@@ -150,6 +158,10 @@ func Handler(d Deps) http.Handler {
 	})
 	mux.HandleFunc("POST /v2/ui/rpc", func(w http.ResponseWriter, r *http.Request) { rpc(w, r, d) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/webhooks/mikan" && d.Webhook != nil {
+			d.Webhook.ServeHTTP(w, r)
+			return
+		}
 		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || !tok.matches(got) {
 			writeJSON(w, http.StatusUnauthorized, apiError{Code: "unauthorized", Message: "bad token"})
@@ -180,15 +192,21 @@ type rpcCall struct {
 
 // statusView is what the page shows.
 type statusView struct {
-	Version  string           `json:"version"`
-	Loaded   bool             `json:"loaded"` // the settings were read from the panel
-	Settings *plus.Settings   `json:"settings"`
-	Defaults plus.Settings    `json:"defaults"`
-	Buttons  []plus.Button    `json:"buttons"` // the bot's own, then the admin's menu buttons
-	Styles   []string         `json:"styles"`
-	Refused  *refusedView     `json:"refused,omitempty"`
-	Texts    []plus.TextEntry `json:"texts"`
-	About    string           `json:"about_default"`
+	WebhookURL       string             `json:"webhook_url"`
+	SubscribersReady bool               `json:"subscribers_ready"`
+	SDKReady         bool               `json:"sdk_ready"`
+	HookReady        bool               `json:"hook_ready"`
+	HookTypes        []string           `json:"hook_types"`
+	PanelMenu        []tgbot.MenuButton `json:"panel_menu"`
+	Version          string             `json:"version"`
+	Loaded           bool               `json:"loaded"` // the settings were read from the panel
+	Settings         *plus.Settings     `json:"settings"`
+	Defaults         plus.Settings      `json:"defaults"`
+	Buttons          []plus.Button      `json:"buttons"` // the bot's own, then the admin's menu buttons
+	Styles           []string           `json:"styles"`
+	Refused          *refusedView       `json:"refused,omitempty"`
+	Texts            []plus.TextEntry   `json:"texts"`
+	About            string             `json:"about_default"`
 
 	Menu      *plus.Menu      `json:"menu"`
 	Auto      *plus.Auto      `json:"auto"`
@@ -232,6 +250,16 @@ func status(ctx context.Context, d Deps) statusView {
 		v.Buttons = append(v.Buttons, d.MenuButtons(mctx)...)
 		cancel()
 	}
+	if d.Connection != nil {
+		cfg, _ := d.Connection.Get(ctx)
+		v.SDKReady = cfg.Key != ""
+		v.HookReady = cfg.Secret != ""
+	}
+	v.WebhookURL = d.WebhookURL
+	v.HookTypes = plus.HookTypes
+	if d.PanelMenu != nil {
+		v.PanelMenu = d.PanelMenu(ctx)
+	}
 	v.About = d.AboutText
 	v.Texts = []plus.TextEntry{}
 	if d.Texts != nil {
@@ -250,7 +278,8 @@ func status(ctx context.Context, d Deps) statusView {
 		cancel()
 	}
 	if d.Users != nil {
-		if byTg, _, err := d.Users.Snapshot(); err == nil {
+		if byTg, at, err := d.Users.Snapshot(); err == nil {
+			v.SubscribersReady = !at.IsZero()
 			seen := map[string]bool{}
 			for _, subs := range byTg {
 				for _, s := range subs {
@@ -262,6 +291,14 @@ func status(ctx context.Context, d Deps) statusView {
 			}
 			slices.Sort(v.Tariffs)
 		}
+	}
+	if d.Connection != nil && v.SDKReady && d.Users != nil {
+		tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if names, err := d.Users.TariffNames(tctx); err == nil {
+			slices.Sort(names)
+			v.Tariffs = slices.Compact(names)
+		}
+		cancel()
 	}
 	v.Holder = true
 	if d.Bot != nil {
@@ -280,7 +317,7 @@ func status(ctx context.Context, d Deps) statusView {
 		v.Chats.Loaded = d.Chats.Loaded()
 		v.Chats.Total, v.Chats.Blocked = d.Chats.Counts()
 	}
-	if d.Users != nil {
+	if d.Users != nil && d.Connection == nil {
 		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		if self, err := d.Users.Self(sctx); err == nil {
 			for _, p := range needs {
@@ -327,6 +364,20 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps) {
 		return
 	}
 	switch c.Method + " " + c.Path {
+	case "PUT /integration":
+		if d.Connection == nil {
+			writeJSON(w, 503, apiError{Code: "unavailable"})
+			return
+		}
+		var input integration.Credentials
+		if !decodeBody(w, c.Body, &input) {
+			return
+		}
+		if err := d.Connection.Save(r.Context(), input); err != nil {
+			writeJSON(w, 422, apiError{Code: "integration", Message: err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
 	case "GET /status":
 		writeJSON(w, http.StatusOK, status(r.Context(), d))
 	case "PUT /settings":
@@ -578,7 +629,7 @@ func broadcastFailed(w http.ResponseWriter, d Deps, err error) {
 	case err.Error() == "broadcast_busy":
 		writeJSON(w, http.StatusConflict, apiError{Code: "busy", Message: "уже идёт рассылка: дождитесь её конца или остановите"})
 	case err.Error() == "broadcast_users":
-		writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "users", Message: "чтобы делить получателей по подписке, дайте аддону право «Все пользователи»"})
+		writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "users", Message: "для выбора получателей по подписке дождитесь загрузки подписчиков и проверьте подключение SDK во вкладке «Вебхуки»"})
 	case err.Error() == "not_holder":
 		writeJSON(w, http.StatusConflict, apiError{Code: "not_holder", Message: notHolderText})
 	case err.Error() == "broadcast_empty":

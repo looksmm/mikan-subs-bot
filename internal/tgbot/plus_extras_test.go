@@ -332,6 +332,31 @@ func codes(kb *tgate.Keyboard) []string {
 	return out
 }
 
+func TestExpiredMenuUsesSelectedSubscriptionAndButtonConditions(t *testing.T) {
+	e := newExtras(t)
+	ctx := context.Background()
+	cfg, w := e.b.config(ctx), wordsFor("ru")
+	m := treeMenu()
+	m.Expired = "ended"
+	m.Screens = append(m.Screens, plus.Screen{ID: "ended", Text: "Истекла", Media: &plus.Media{Kind: "video", Source: "video_id"}, Rows: [][]plus.Action{{
+		{Label: "Вернуться", Do: "menu", Status: "expired", Tariffs: []string{"Стандарт"}},
+		{Label: "Для активных", Do: "menu", Status: "active"},
+		{Label: "Другой тариф", Do: "menu", Tariffs: []string{"Премиум"}},
+	}}})
+	e.ex.Menu.Use(m)
+	u := db.User{ID: 12, Status: "expired", TariffID: sql.NullInt64{Int64: 1, Valid: true}}
+	current := subsOf{u: u, ok: true, n: 2}
+	page, ok := e.b.treeFor(ctx, cfg, w, 9, "m", "", "", current)
+	if !ok || page.text != "Истекла" || page.media == nil || page.media.Source != "video_id" || strings.Join(codes(page.kb), ",") != "m,w" {
+		t.Fatalf("expired page: %+v", page)
+	}
+	current.u.Status = "active"
+	page, ok = e.b.treeFor(ctx, cfg, w, 9, "m", "", "", current)
+	if !ok || page.text == "Истекла" || page.media != nil {
+		t.Fatalf("active page: %+v", page)
+	}
+}
+
 func TestTreeDrawsTheAdminsMenu(t *testing.T) {
 	e := newExtras(t)
 	e.ex.Menu.Use(treeMenu())
@@ -343,7 +368,8 @@ func TestTreeDrawsTheAdminsMenu(t *testing.T) {
 	sub := subsOf{list: []db.User{u}, u: u, ok: true}
 
 	// A subscriber's main menu: the panel's main text, the admin's buttons.
-	text, kb, ok := e.b.treeFor(ctx, cfg, w, 7, "m", "", "", sub)
+	page, ok := e.b.treeFor(ctx, cfg, w, 7, "m", "", "", sub)
+	text, kb := page.text, page.kb
 	if !ok || !strings.Contains(text, "Аня-1") && text == "" {
 		t.Fatalf("main: %v %q", ok, text)
 	}
@@ -351,7 +377,8 @@ func TestTreeDrawsTheAdminsMenu(t *testing.T) {
 		t.Fatalf("main buttons: %s", got)
 	}
 	// A section: its text with the variables, its button's look, back to the menu.
-	text, kb, _ = e.b.treeFor(ctx, cfg, w, 7, treeCode, "help:main", "", sub)
+	page, _ = e.b.treeFor(ctx, cfg, w, 7, treeCode, "help:main", "", sub)
+	text, kb = page.text, page.kb
 	if text != "<b>Инструкции</b> для Аня" {
 		t.Fatalf("help: %q", text)
 	}
@@ -362,20 +389,24 @@ func TestTreeDrawsTheAdminsMenu(t *testing.T) {
 		t.Fatalf("help buttons: %s", got)
 	}
 	// A section of a section goes back to the section.
-	_, kb, _ = e.b.treeFor(ctx, cfg, w, 7, treeCode, "more:help", "", sub)
+	page, _ = e.b.treeFor(ctx, cfg, w, 7, treeCode, "more:help", "", sub)
+	kb = page.kb
 	if got := strings.Join(codes(kb), " "); got != "k:help" {
 		t.Fatalf("more buttons: %s", got)
 	}
 	// A section that is gone: the main menu.
-	text2, _, _ := e.b.treeFor(ctx, cfg, w, 7, treeCode, "gone", "", sub)
-	text1, _, _ := e.b.treeFor(ctx, cfg, w, 7, "m", "", "", sub)
+	page, _ = e.b.treeFor(ctx, cfg, w, 7, treeCode, "gone", "", sub)
+	text2 := page.text
+	page, _ = e.b.treeFor(ctx, cfg, w, 7, "m", "", "", sub)
+	text1 := page.text
 	if text2 != text1 {
 		t.Fatalf("gone: %q", text2)
 	}
 
 	// Without a subscription: the admin's first screen; what needs one is not there, the
 	// trial only while it can be taken.
-	text, kb, ok = e.b.treeFor(ctx, cfg, w, 7, "m", "", "", subsOf{})
+	page, ok = e.b.treeFor(ctx, cfg, w, 7, "m", "", "", subsOf{})
+	text, kb = page.text, page.kb
 	if !ok || text != "Привет, Аня! Это ExampleVPN." {
 		t.Fatalf("welcome: %v %q", ok, text)
 	}
@@ -383,7 +414,8 @@ func TestTreeDrawsTheAdminsMenu(t *testing.T) {
 		t.Fatalf("welcome buttons: %s", got)
 	}
 	e.be.shop.trial.Store(true)
-	_, kb, _ = e.b.treeFor(ctx, cfg, w, 7, "m", "", "", subsOf{})
+	page, _ = e.b.treeFor(ctx, cfg, w, 7, "m", "", "", subsOf{})
+	kb = page.kb
 	if got := strings.Join(codes(kb), " "); got != "tr b k:help:hello" {
 		t.Fatalf("welcome with a trial: %s", got)
 	}
@@ -397,10 +429,10 @@ func TestTreeDrawsTheAdminsMenu(t *testing.T) {
 	m := treeMenu()
 	m.On = false
 	e.ex.Menu.Use(m)
-	if _, _, ok := e.b.treeFor(ctx, cfg, w, 7, "m", "", "", sub); ok {
+	if _, ok := e.b.treeFor(ctx, cfg, w, 7, "m", "", "", sub); ok {
 		t.Fatal("off, yet drawn")
 	}
-	if _, _, ok := e.b.treeFor(ctx, cfg, w, 7, treeCode, "help", "", sub); !ok {
+	if _, ok := e.b.treeFor(ctx, cfg, w, 7, treeCode, "help", "", sub); !ok {
 		t.Fatal("off: a section does not open")
 	}
 }

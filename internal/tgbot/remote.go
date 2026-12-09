@@ -13,9 +13,14 @@ import (
 // give (Config, Brand, ...) gives its zero value when the panel cannot be reached: the
 // screens show the defaults rather than nothing.
 
-func (r *Remote) Config(ctx context.Context) Config {
+func (r *Remote) ReadConfig(ctx context.Context) (Config, error) {
 	var c Config
-	if err := r.call(ctx, "Config", nil, &c); err != nil {
+	err := r.call(ctx, "Config", nil, &c)
+	return c, err
+}
+func (r *Remote) Config(ctx context.Context) Config {
+	c, err := r.ReadConfig(ctx)
+	if err != nil {
 		return Default("")
 	}
 	return c
@@ -34,6 +39,9 @@ func (r *Remote) SupportURL(ctx context.Context) string {
 }
 
 func (r *Remote) SubURL(ctx context.Context, u db.User) string {
+	if u.SDKLink != nil {
+		return *u.SDKLink
+	}
 	var s string
 	_ = r.call(ctx, "SubURL", []any{u}, &s)
 	return s
@@ -54,7 +62,26 @@ func (r *Remote) Member(ctx context.Context, chat string, tgID int64, fresh bool
 func (r *Remote) Context(ctx context.Context, tgID int64) (Account, error) {
 	var a Account
 	err := r.call(ctx, "Context", []any{tgID}, &a)
-	return a, err
+	if err != nil || r.sdk == nil {
+		return a, err
+	}
+	// The bot channel identifies the account and its selected subscription. Use current
+	// SDK cards for display, and verify ownership before exposing a subscription link.
+	linked := a.Links
+	a.Links = nil
+	for _, ref := range linked {
+		u, err := r.User(ctx, ref.ID)
+		if gone(err) {
+			continue
+		}
+		if err != nil {
+			return Account{}, err
+		}
+		if u.SDKOwner == tgID {
+			a.Links = append(a.Links, u)
+		}
+	}
+	return a, nil
 }
 
 func (r *Remote) Chat(ctx context.Context, tgID int64) (db.TgChat, error) {
@@ -115,6 +142,11 @@ func (r *Remote) User(ctx context.Context, id int64) (db.User, error) {
 }
 
 func (r *Remote) GrantsLeft(ctx context.Context, userID int64, now time.Time) (domain.GrantsLeft, error) {
+	if r.sdk != nil {
+		var n int64
+		err := r.call(ctx, "GrantsLeft", []any{userID}, &n)
+		return domain.GrantsLeft{[2]int64{userID, 0}: n}, err
+	}
 	var g domain.GrantsLeft
 	err := r.call(ctx, "GrantsLeft", []any{userID, now}, &g)
 	return g, err

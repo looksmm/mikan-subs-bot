@@ -66,6 +66,8 @@ func (d *Doc[T]) Loaded() bool { return d.loaded.Load() }
 
 // Load reads the value from the panel; none saved yet is the default.
 func (d *Doc[T]) Load(ctx context.Context) error {
+	d.save.Lock()
+	defer d.save.Unlock()
 	b, _, err := d.kv.Get(ctx, d.key)
 	next := d.def()
 	switch {
