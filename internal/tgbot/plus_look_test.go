@@ -1,14 +1,20 @@
 package tgbot
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"subsbot/internal/plus"
+	"subsbot/internal/qr"
 	"subsbot/internal/tgate"
 )
 
@@ -53,6 +59,81 @@ func buttonsOf(m map[string]any) []map[string]any {
 		}
 	}
 	return out
+}
+
+func TestQRBackButtonLook(t *testing.T) {
+	const link = "https://sub.example/test"
+	wantPNG, err := qr.PNG(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := tgate.Button{Text: wordsFor("ru").back, CallbackData: "c"}
+	styled := tgate.Button{Text: "Назад", CallbackData: "c", Icon: "5134263008683362081", Style: "primary"}
+	for _, tc := range []struct {
+		name       string
+		look       bool
+		firstError int
+		want       []tgate.Button
+	}{
+		{"accepted", true, 0, []tgate.Button{styled}},
+		{"refused", true, 400, []tgate.Button{styled, back}},
+		{"rate limit", true, 429, []tgate.Button{styled}},
+		{"look off", false, 0, []tgate.Button{back}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := lookBot(t, func(s *plus.Settings) {
+				s.Look.On, s.Look.StripEmoji = tc.look, true
+				s.Look.Icons["back"] = plus.Icon{ID: styled.Icon, Style: styled.Style}
+			})
+			var buttons []tgate.Button
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				file, header, err := r.FormFile("photo")
+				if err != nil {
+					t.Error(err)
+					http.Error(w, "missing photo", 400)
+					return
+				}
+				defer file.Close()
+				png, err := io.ReadAll(file)
+				if err != nil || !bytes.Equal(png, wantPNG) || header.Filename != "subscription.png" ||
+					r.FormValue("chat_id") != "7" || r.URL.Path != "/bot0:test/sendPhoto" {
+					t.Error("unexpected QR upload")
+				}
+				var kb tgate.Keyboard
+				if err := json.Unmarshal([]byte(r.FormValue("reply_markup")), &kb); err != nil || len(kb.InlineKeyboard) != 1 || len(kb.InlineKeyboard[0]) != 1 {
+					t.Error("invalid QR keyboard")
+					http.Error(w, "invalid keyboard", 400)
+					return
+				}
+				buttons = append(buttons, kb.InlineKeyboard[0][0])
+				if len(buttons) == 1 && tc.firstError != 0 {
+					w.WriteHeader(tc.firstError)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": tc.firstError, "description": http.StatusText(tc.firstError)})
+					return
+				}
+				_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":19}}`)
+			}))
+			c := tgate.NewClient(srv.URL, "0:test", nil)
+			c.Decorate(b.dress, b.x.onRefused)
+			page := menuPage{qr: link, kb: &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{back}}}}
+			message, err := page.send(t.Context(), c, 7)
+			srv.Close()
+			if tc.firstError == 429 {
+				var apiErr *tgate.APIError
+				if !errors.As(err, &apiErr) || apiErr.Code != 429 {
+					t.Fatalf("expected rate limit, got %v", err)
+				}
+			} else if err != nil || message.MessageID != 19 {
+				t.Fatalf("send: %+v, %v", message, err)
+			}
+			if !slices.Equal(buttons, tc.want) {
+				t.Errorf("buttons sent: %+v, want %+v", buttons, tc.want)
+			}
+			if refusal, _ := b.LastRefused(); (refusal != "") != (tc.firstError == 400) {
+				t.Errorf("unexpected look refusal: %q", refusal)
+			}
+		})
+	}
 }
 
 // mikan's main menu, as menu() builds it with the default buttons, gets the ready set's

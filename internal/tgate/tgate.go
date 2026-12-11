@@ -71,6 +71,14 @@ func (e *APIError) Error() string { return fmt.Sprintf("telegram %d: %s", e.Code
 var ErrUnreachable = errors.New("telegram unreachable")
 
 func (c *Client) call(parent context.Context, method string, in, out any) error {
+	return c.sendWithLook(method, in, func(body []byte) error {
+		return c.post(parent, method, body, out)
+	})
+}
+
+// sendWithLook applies the same Telegram decoration and fallback to JSON and file uploads.
+// Each send must start a fresh request, including any file it carries.
+func (c *Client) sendWithLook(method string, in any, send func([]byte) error) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
@@ -79,7 +87,7 @@ func (c *Client) call(parent context.Context, method string, in, out any) error 
 	// refuses with it goes again as it was, so a wrong icon never costs a message.
 	if c.decorate != nil {
 		if dressed, ok := c.decorate(method, body); ok {
-			err := c.post(parent, method, dressed, out)
+			err := send(dressed)
 			if !Refused(err) {
 				return err
 			}
@@ -88,14 +96,14 @@ func (c *Client) call(parent context.Context, method string, in, out any) error 
 			}
 		}
 	}
-	err = c.post(parent, method, body, out)
+	err = send(body)
 	// plus: the admin's own icons ride in the body itself; refused, they go too.
 	if Refused(err) {
 		if plain, ok := stripLook(body); ok {
 			if c.refused != nil {
 				c.refused(method, err)
 			}
-			return c.post(parent, method, plain, out)
+			return send(plain)
 		}
 	}
 	return err
@@ -180,10 +188,28 @@ func (c *Client) SendDocument(parent context.Context, chat int64, name string, f
 }
 
 func (c *Client) UploadPhoto(ctx context.Context, chat int64, png []byte, kb *Keyboard) (Message, error) {
-	return c.upload(ctx, chat, "sendPhoto", "photo", "subscription.png", bytes.NewReader(png), int64(len(png)), "", kb)
+	const method = "sendPhoto"
+	in := map[string]any{"chat_id": chat}
+	if kb != nil {
+		in["reply_markup"] = kb
+	}
+	var message Message
+	err := c.sendWithLook(method, in, func(body []byte) error {
+		var fields struct {
+			ChatID int64           `json:"chat_id"`
+			Markup json.RawMessage `json:"reply_markup"`
+		}
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return err
+		}
+		var err error
+		message, err = c.upload(ctx, fields.ChatID, method, "photo", "subscription.png", bytes.NewReader(png), int64(len(png)), "", fields.Markup)
+		return err
+	})
+	return message, err
 }
 
-func (c *Client) upload(parent context.Context, chat int64, method, field, name string, file io.Reader, size int64, caption string, kb *Keyboard) (Message, error) {
+func (c *Client) upload(parent context.Context, chat int64, method, field, name string, file io.Reader, size int64, caption string, markup json.RawMessage) (Message, error) {
 	if size > MaxDocument {
 		return Message{}, fmt.Errorf("a document of %d bytes is over the %d a bot may send", size, MaxDocument)
 	}
@@ -195,12 +221,8 @@ func (c *Client) upload(parent context.Context, chat int64, method, field, name 
 	if caption != "" {
 		_ = w.WriteField("caption", caption)
 	}
-	if kb != nil {
-		data, err := json.Marshal(kb)
-		if err != nil {
-			return Message{}, err
-		}
-		_ = w.WriteField("reply_markup", string(data))
+	if len(markup) > 0 {
+		_ = w.WriteField("reply_markup", string(markup))
 	}
 	if _, err := w.CreateFormFile(field, name); err != nil {
 		return Message{}, err
